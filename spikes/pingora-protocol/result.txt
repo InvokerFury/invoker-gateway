@@ -1,0 +1,22 @@
+100 KiB header                               HTTP/1.1 200
+2 MiB header                                 HTTP/1.1 400
+CL + TE both                                 HTTP/1.1 200 | upstream saw: "POST /x HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked"
+CONNECT                                      HTTP/1.1 405
+TE: chunked, identity                        HTTP/1.1 400
+WebSocket upgrade + echo                     HTTP/1.1 101 echo ok
+bare LF line ends                            HTTP/1.1 200 | upstream saw: "GET /x HTTP/1.1\r\nHost: a.test"
+client XFF + X-Consumer-ID                   HTTP/1.1 200 | upstream saw: "GET /x HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 6.6.6.6\r\nX-Consumer-ID: root"
+duplicate Host                               HTTP/1.1 400
+duplicate differing CL                       HTTP/1.1 400
+gRPC-style bidi TLS ALPN h2 -> h2 upstream   status 200 msgs 3 trailers {"grpc-status":"0","x-msgs":"3"}
+gRPC-style bidi h2c -> h2 upstream           status 200 msgs 3 trailers {"grpc-status":"0","x-msgs":"3"}
+invalid CL (+5)                              HTTP/1.1 400
+missing Host                                 (closed, no response)
+obs-fold request header                      HTTP/1.1 400
+path //admin%2Fx                             HTTP/1.1 200 | upstream saw: "GET //admin%2Fx HTTP/1.1\r\nHost: a.test"
+path /a/%2e%2e/admin                         HTTP/1.1 200 | upstream saw: "GET /a/%2e%2e/admin HTTP/1.1\r\nHost: a.test"
+path /a/../admin                             HTTP/1.1 200 | upstream saw: "GET /a/../admin HTTP/1.1\r\nHost: a.test"
+plain GET                                    HTTP/1.1 200 | upstream saw: "GET /x HTTP/1.1\r\nHost: a.test"
+space before colon                           HTTP/1.1 400
+streaming response unbuffered                gap first->last 696 ms
+upstream TLS self-signed (must fail)         HTTP/1.1 502

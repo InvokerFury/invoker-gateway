@@ -1,0 +1,158 @@
+# Backlog
+
+One entry per task, all fields required, checked by `.claude/hooks/check_tasks.py`. Statuses: TODO, IN_PROGRESS, REVIEW, BLOCKED, FAILED, DONE. Later phases are split into tasks when they are next.
+
+### IGW-001: Phase 0 assessment
+
+- **Description:** Technology, risk and architecture assessment for a new repository. Spec section 21.
+- **Priority:** P0
+- **Dependencies:** none
+- **Assigned agent:** orchestrator
+- **Acceptance criteria:**
+  - The 13 outputs of spec section 21 are covered
+  - Protocol claims are backed by a runnable spike
+  - Owner has decided on ADR-0001 to ADR-0004
+- **Security impact:** Sets the security baseline
+- **Performance impact:** none
+- **Test requirements:** Spike in `spikes/pingora-protocol`
+- **Status:** REVIEW
+- **Evidence:** `docs/architecture/phase-0-assessment.md`, `spikes/pingora-protocol/result.txt`
+- **Verified by:** pending
+
+### IGW-002: Workspace skeleton
+
+- **Description:** Cargo workspace with `gateway-core` only, pinned toolchain and shared lints. Other crates arrive with their first feature. ADR-0004.
+- **Priority:** P0
+- **Dependencies:** IGW-001
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - `cargo build`, `fmt --check`, `clippy -D warnings` and `test` pass from a clean clone
+  - Toolchain and edition are pinned in the repository
+  - Workspace lints deny `unsafe_code` and warn on `unwrap_used`, `expect_used` and `indexing_slicing`
+- **Security impact:** Lints prevent panics on request paths
+- **Performance impact:** none
+- **Test requirements:** Commands above, run by qa from a clean clone
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-003: CI quality gates for Rust
+
+- **Description:** Run the gates of spec section 17.3 that apply to Rust, plus secret scanning and licence policy.
+- **Priority:** P0
+- **Dependencies:** IGW-002
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - A pull request with a formatting error, a clippy warning, a failing test or a known-vulnerable dependency fails, each shown once
+  - Actions are pinned by commit SHA and the token is read-only
+- **Security impact:** Supply chain and secret leakage
+- **Performance impact:** none
+- **Test requirements:** Four deliberately broken branches
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-004: Canonical path normalisation
+
+- **Description:** Pure function in `gateway-core` that returns one canonical path or a rejection. Spec section 3.2.
+- **Priority:** P0
+- **Dependencies:** IGW-002
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - The rules for dot segments, `%2e`, `%2f`, `%5c`, double encoding, `//`, `;`, NUL, invalid percent sequences and invalid UTF-8 are documented, and each has a test
+  - Property: normalising twice gives the same result
+  - Property: no accepted result contains a dot segment, an encoded separator or a control character
+  - No input up to 64 KiB panics
+- **Security impact:** Prevents policy bypass through path confusion
+- **Performance impact:** On the request path; already canonical input should not allocate
+- **Test requirements:** Unit tests, property tests, a fuzz target
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-005: Configuration schema and validation
+
+- **Description:** `gateway-config`: versioned file with listeners, routes and static upstreams, compiled into an immutable snapshot.
+- **Priority:** P1
+- **Dependencies:** IGW-004
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Unknown fields, dangling references and conflicting routes are rejected with the location
+  - The same file always gives an identical snapshot
+  - Secrets are references, never values, and `Debug` output contains none
+- **Security impact:** Fail closed on invalid configuration
+- **Performance impact:** Runs outside the request path
+- **Test requirements:** Unit tests with valid and invalid files
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-006: Minimal proxy with safe defaults
+
+- **Description:** `gateway-proxy`: one listener, routes from the snapshot, static upstream. Spec section 3.1.
+- **Priority:** P1
+- **Dependencies:** IGW-005, IGW-007
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Unmatched routes give 404 and never reach an upstream
+  - Client-sent forwarding and identity headers do not reach the upstream
+  - HTTP/1.1 without `Host` gives 400
+  - Header, body and time limits come from configuration and are enforced
+  - Upstream certificates are verified, and h2c is off by default
+  - In-flight requests finish on SIGTERM within the configured time
+- **Security impact:** First network-facing code
+- **Performance impact:** Baseline for later comparison
+- **Test requirements:** Integration tests with real sockets
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-007: Decide how to reject ambiguous framing
+
+- **Description:** Pingora 0.9.1 removes `Content-Length` when `Transfer-Encoding` is present before any filter runs. Compare an upstream change, a patched fork, a check on the raw bytes and accepting the rewrite.
+- **Priority:** P0
+- **Dependencies:** IGW-001
+- **Assigned agent:** architect
+- **Acceptance criteria:**
+  - Each option is tried in code or ruled out with a source reference
+  - An ADR recommends one and covers bare LF as well
+  - The owner has decided
+- **Security impact:** Request smuggling
+- **Performance impact:** Depends on the option
+- **Test requirements:** Raw-socket probe extended from the spike
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-008: Structured logs and health endpoints
+
+- **Description:** JSON logs with request ID, plus liveness and readiness on a separate listener.
+- **Priority:** P2
+- **Dependencies:** IGW-006
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Authorization, cookies and query values never appear in logs, shown by test
+  - Readiness fails when no valid snapshot is loaded
+  - Health output reveals no versions or upstream addresses
+- **Security impact:** Data leakage
+- **Performance impact:** Logging must not block requests
+- **Test requirements:** Integration tests that search the log output
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-009: HTTP conformance suite
+
+- **Description:** Raw-socket tests for the behaviour table in the Phase 0 assessment, run against the gateway.
+- **Priority:** P1
+- **Dependencies:** IGW-006
+- **Assigned agent:** qa
+- **Acceptance criteria:**
+  - Every row of the table is a test with the gateway's required behaviour
+  - The suite runs in CI and on each Pingora upgrade
+- **Security impact:** Guards against regressions in a dependency
+- **Performance impact:** none
+- **Test requirements:** The suite itself; security reviews coverage
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
