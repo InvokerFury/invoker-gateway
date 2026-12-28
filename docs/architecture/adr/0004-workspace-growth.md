@@ -1,6 +1,6 @@
 # ADR-0004: Start with three crates
 
-Status: Proposed. Date: 2026-12-28.
+Status: Accepted by the owner on 2026-12-29. Date: 2026-12-28.
 
 **Context.** The spec suggests 13 crates and also asks to avoid needless abstraction.
 

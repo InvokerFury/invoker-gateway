@@ -1,6 +1,6 @@
 # Phase 0 assessment
 
-Date: 2026-12-28. Status: for owner review. Everything marked "tested" was run in `spikes/pingora-protocol`; everything else names its source or is marked as an assumption.
+Date: 2026-12-28. Status: approved by the owner on 2026-12-29. Everything marked "tested" was run in `spikes/pingora-protocol`; everything else names its source or is marked as an assumption.
 
 ## 1. Repository inventory
 

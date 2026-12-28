@@ -15,9 +15,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Sets the security baseline
 - **Performance impact:** none
 - **Test requirements:** Spike in `spikes/pingora-protocol`
-- **Status:** REVIEW
+- **Status:** DONE
 - **Evidence:** `docs/architecture/phase-0-assessment.md`, `spikes/pingora-protocol/result.txt`
-- **Verified by:** pending
+- **Verified by:** owner, 2026-12-29
 
 ### IGW-002: Workspace skeleton
 
@@ -32,7 +32,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Lints prevent panics on request paths
 - **Performance impact:** none
 - **Test requirements:** Commands above, run by qa from a clean clone
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 

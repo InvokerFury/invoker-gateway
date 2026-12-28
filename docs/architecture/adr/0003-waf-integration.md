@@ -1,6 +1,6 @@
 # ADR-0003: WAF runs outside the gateway process
 
-Status: Proposed. Date: 2026-12-28.
+Status: Accepted by the owner on 2026-12-29. Date: 2026-12-28.
 
 **Context.** Coraza is a Go library. The available Rust binding is a young community crate that embeds a Go runtime.
 

@@ -1,6 +1,6 @@
 # ADR-0002: OpenSSL as the TLS backend
 
-Status: Proposed. Date: 2026-12-28.
+Status: Accepted by the owner on 2026-12-29. Date: 2026-12-28.
 
 **Context.** Pingora supports OpenSSL, BoringSSL, s2n-tls and rustls. Its Cargo features call rustls "Highly Experimental ... don't rely on it (yet)".
 

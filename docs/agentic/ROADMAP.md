@@ -4,8 +4,8 @@ Phases and exit criteria are defined in `MASTER_PROMPT.md` section 19. Status is
 
 | Phase | Status | Depends on |
 |---|---|---|
-| 0 Discovery | REVIEW | |
-| 1 Core foundations | TODO | 0 approved by owner |
+| 0 Discovery | DONE | |
+| 1 Core foundations | IN_PROGRESS | 0 |
 | 2 Routing and upstreams | TODO | 1 |
 | 3 Authentication | TODO | 2 |
 | 4 Policy engine | TODO | 3 |
