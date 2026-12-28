@@ -50,7 +50,6 @@ fn documented_examples() {
         (16, b"/u/a%40b.com", Ok("/u/a@b.com")),
         (16, b"/x%3Acancel", Ok("/x:cancel")),
         (17, b"/a%20b", Ok("/a%20b")),
-        (17, b"/a%3fb", Ok("/a%3Fb")),
         (17, b"/a%5b1%5d", Ok("/a%5B1%5D")),
         (18, b"/a b", Err(InvalidCharacter)),
         (18, b"/a[1]", Err(InvalidCharacter)),
@@ -72,6 +71,19 @@ fn documented_examples() {
         (23, b"/.%2e", Err(DotSegment)),
         (24, b"/...", Ok("/...")),
         (24, b"/.well-known/x", Ok("/.well-known/x")),
+        (25, b"/admin%3Fx", Err(EncodedDelimiter)),
+        (25, b"/a%3f", Err(EncodedDelimiter)),
+        (25, b"/admin%23x", Err(EncodedDelimiter)),
+        (26, b"/admin%20", Err(SegmentWhitespace)),
+        (26, b"/%20admin", Err(SegmentWhitespace)),
+        (26, b"/%20/a", Err(SegmentWhitespace)),
+        (26, b"/..%20/a", Err(SegmentWhitespace)),
+        (26, b"/a%C2%A0", Err(SegmentWhitespace)),
+        (26, b"/%EF%BB%BFa", Err(SegmentWhitespace)),
+        (27, b"/a/%EF%BC%8E%EF%BC%8E/b", Err(LookalikeCharacter)),
+        (27, b"/a/%E2%80%A5/b", Err(LookalikeCharacter)),
+        (27, b"/a%EF%BC%8Fadmin", Err(LookalikeCharacter)),
+        (27, b"/a%E2%81%84b", Err(LookalikeCharacter)),
     ];
     for (rule, input, expected) in rows {
         let shown = String::from_utf8_lossy(input);
@@ -98,12 +110,22 @@ fn first_fault_wins() {
         (b"/%A9%C3", InvalidUtf8),
         (b"/%F0%9F%98", InvalidUtf8),
         (b"/%F4%90%80%80", InvalidUtf8),
+        (b"/%C2%80%80", ControlCharacter),
         (b"/%C2%85%zz", ControlCharacter),
         (b"/%C2%85%FF", ControlCharacter),
         (b"/%FF%C2%85", InvalidUtf8),
         (b"/a%2Fb%zz", EncodedSlash),
         (b"/a;//", PathParameter),
         (b"//;", EmptySegment),
+        (b"/a%3F%zz", EncodedDelimiter),
+        (b"/%EF%BC%8F%zz", LookalikeCharacter),
+        (b"/%EF%BC%8F%FF", LookalikeCharacter),
+        (b"/%EF%BC", InvalidUtf8),
+        // Whitespace at the start of a segment is only a fault once the segment ends.
+        (b"/%20a%zz", InvalidPercentEncoding),
+        (b"/%20%2F", EncodedSlash),
+        (b"/%20/%zz", SegmentWhitespace),
+        (b"/%20/..", SegmentWhitespace),
     ];
     for (input, expected) in rows {
         assert_eq!(
@@ -115,10 +137,10 @@ fn first_fault_wins() {
     }
 }
 
-/// Every byte, raw and encoded, against the character lists of rules 10 to 21.
+/// Every byte, raw and encoded, against the character lists of rules 10 to 21 and 25.
 #[test]
 fn every_byte_raw_and_encoded() {
-    let encoded_only = b" \"#<>?[]^`{|}"; // 17, 18
+    let encoded_only = b" \"<>[]^`{|}"; // 17, 18
     let literal = b"-._~!$&'()*+,=:@"; // 15, 16
     for byte in 0..=u8::MAX {
         let raw = [b"/a", [byte].as_slice(), b"b"].concat();
@@ -132,6 +154,7 @@ fn every_byte_raw_and_encoded() {
             b';' => (Err(PathParameter), Err(PathParameter)),
             b'%' => (Err(InvalidPercentEncoding), Err(DoubleEncoding)),
             0x80.. => (Err(InvalidCharacter), Err(InvalidUtf8)),
+            b'?' | b'#' => (Err(InvalidCharacter), Err(EncodedDelimiter)),
             _ if encoded_only.contains(&byte) => (Err(InvalidCharacter), Ok(upper.clone())),
             _ => {
                 assert!(byte.is_ascii_alphanumeric() || literal.contains(&byte));
@@ -149,6 +172,58 @@ fn every_byte_raw_and_encoded() {
             encoded_result,
             "encoded {byte:#04x}"
         );
+    }
+}
+
+/// Rule 27, copied from the contract.
+const LOOKALIKES: &str = "U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+2101, U+2105, \
+    U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, \
+    U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, \
+    U+FF3C, U+1F100, U+2044, U+2215, U+2216";
+
+/// Unicode `White_Space` above U+009F, and U+FEFF.
+const WHITESPACE: &str = "U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, \
+    U+3000, U+FEFF";
+
+fn characters(list: &str) -> Vec<char> {
+    let code = |text: &str| u32::from_str_radix(text.trim_start_matches("U+"), 16).unwrap();
+    list.split(", ")
+        .flat_map(|item| {
+            let (first, last) = item.split_once(" to ").unwrap_or((item, item));
+            code(first)..=code(last)
+        })
+        .map(|code| char::from_u32(code).unwrap())
+        .collect()
+}
+
+/// Every non-ASCII character inside, at the start and at the end of a segment.
+#[test]
+fn every_non_ascii_character() {
+    let lookalikes = characters(LOOKALIKES);
+    assert_eq!(lookalikes.len(), 55);
+    let whitespace = characters(WHITESPACE);
+    for character in '\u{80}'..=char::MAX {
+        let encoded: String = character
+            .encode_utf8(&mut [0; 4])
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect();
+        let inside = format!("/a{encoded}b");
+        let edges = [format!("/{encoded}a"), format!("/a{encoded}/b")];
+        let fault = match character {
+            '\u{80}'..='\u{9F}' => Some(ControlCharacter),
+            _ if lookalikes.contains(&character) => Some(LookalikeCharacter),
+            _ => None,
+        };
+        let expected = |path: &str, fault: Option<PathRejection>| match fault {
+            Some(fault) => Err(fault),
+            None => Ok(path.to_owned()),
+        };
+        assert_eq!(parse(inside.as_bytes()), expected(&inside, fault));
+        let fault = fault.or(whitespace.contains(&character).then_some(SegmentWhitespace));
+        for edge in edges {
+            assert_eq!(parse(edge.as_bytes()), expected(&edge, fault), "{edge}");
+        }
     }
 }
 
@@ -170,6 +245,14 @@ fn canonical_input_is_borrowed() {
     }
     let rewritten = CanonicalPath::parse(b"/%61").unwrap();
     assert!(matches!(rewritten.0, Cow::Owned(_)));
+}
+
+#[test]
+fn debug_shows_only_the_length() {
+    for input in ["/reset/SECRET", "/reset/%53ECRET"] {
+        let path = CanonicalPath::parse(input.as_bytes()).unwrap();
+        assert_eq!(format!("{path:?}"), "CanonicalPath { len: 13 }");
+    }
 }
 
 #[test]
@@ -236,7 +319,9 @@ fn assert_guarantees(input: &[u8]) {
     let slashes = |bytes: &[u8]| bytes.iter().filter(|&&byte| byte == b'/').count();
     assert_eq!(slashes(&decoded), slashes(input));
     let decoded = String::from_utf8(decoded).unwrap();
-    assert!(!decoded.contains(|c: char| c.is_control() || "\\;%".contains(c)));
+    assert!(!decoded.contains(|c: char| c.is_control() || "\\;%?#".contains(c)));
+    let lookalikes = characters(LOOKALIKES);
+    assert!(!decoded.contains(lookalikes.as_slice()));
     let segments: Vec<_> = decoded.split('/').skip(1).collect();
     assert!(!segments.iter().any(|segment| [".", ".."].contains(segment)));
     assert!(
@@ -246,6 +331,10 @@ fn assert_guarantees(input: &[u8]) {
             .skip(1)
             .any(|segment| segment.is_empty())
     );
+    let whitespace = |c: char| c.is_whitespace() || c == '\u{FEFF}';
+    for segment in segments {
+        assert!(!segment.starts_with(whitespace) && !segment.ends_with(whitespace));
+    }
 }
 
 /// Paths built from fragments that matter to the rules, mixed with random bytes.
@@ -284,6 +373,11 @@ fn mixed_path() -> impl Strategy<Value = Vec<u8>> {
         b"%a9",
         b"%C2%85",
         b"%f0%9f%98%80",
+        b"%23",
+        b"%C2%A0",
+        b"%EF%BB%BF",
+        b"%ef%bc%8f",
+        b"%E2%80%A5",
         b"%C0%AF",
         b"%ED%A0%80",
         b"\xC3\xA9",
@@ -317,13 +411,13 @@ fn form() -> impl Strategy<Value = Form> {
     select(vec![Form::Raw, Form::Upper, Form::Lower])
 }
 
-/// Two encodings of the same bytes. With `legal`, each byte only gets forms that rules 6 to 24
+/// Two encodings of the same bytes. With `legal`, each byte only gets forms that rules 6 to 27
 /// accept, so both must be accepted.
 fn encoded_pair(legal: bool) -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     let segment = if legal {
-        "[a-zA-Z0-9~!@:+ ?#é日😀-]{1,8}"
+        "[a-zA-Z0-9~!@:+é日😀-]([a-zA-Z0-9~. é日]{0,6}[a-zA-Z0-9~!é日])?"
     } else {
-        "[a-c./%;\\\\ é\u{85}\0]{0,4}"
+        "[a-c./%;?#\\\\ é\u{85}\u{A0}\u{FF0F}\0]{0,4}"
     };
     vec(segment, 1..5)
         .prop_flat_map(|segments| {
@@ -334,7 +428,7 @@ fn encoded_pair(legal: bool) -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
         .prop_map(move |(bytes, forms)| {
             let fix = |index: usize, byte: u8, form: Form| match (byte, form) {
                 (b'/', _) if legal || index == 0 => Form::Raw,
-                (b' ' | b'?' | b'#' | 0x80.., Form::Raw) if legal => Form::Lower,
+                (b' ' | 0x80.., Form::Raw) if legal => Form::Lower,
                 _ => form,
             };
             let build = |pick: fn(&(Form, Form)) -> Form| {

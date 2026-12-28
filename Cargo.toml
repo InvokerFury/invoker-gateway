@@ -9,10 +9,19 @@ rust-version = "1.100.1"
 publish = false
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
 indexing_slicing = "warn"
 panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+string_slice = "warn"
+allow_attributes_without_reason = "warn"
+disallowed_methods = "warn"
+
+[profile.release]
+overflow-checks = true

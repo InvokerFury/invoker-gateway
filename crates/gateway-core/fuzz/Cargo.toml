@@ -2,7 +2,7 @@
 #
 #   cargo install cargo-fuzz --version 0.13.2 --locked
 #   rustup toolchain install nightly-2026-12-20 --profile minimal
-#   cargo +nightly-2026-12-20 fuzz run parse_path -- -max_len=9000 -max_total_time=60
+#   cargo +nightly-2026-12-20 fuzz run parse_path -- -dict=fuzz/parse_path.dict -max_len=9000 -max_total_time=60
 [package]
 name = "gateway-core-fuzz"
 version = "0.0.0"

@@ -19,7 +19,7 @@ const ESCAPE_LEN: usize = 3;
 /// A path that the router, the policy engine and the upstream all read the same way.
 ///
 /// [`CanonicalPath::parse`] is the only way to create one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CanonicalPath<'a>(Cow<'a, str>);
 
 impl<'a> CanonicalPath<'a> {
@@ -38,14 +38,14 @@ impl<'a> CanonicalPath<'a> {
         }
 
         let mut output = Output::Same;
-        let mut segment = Segment::Empty;
+        let mut segment = Segment::default();
         let mut at = 1; // after the leading slash
 
         while let Some(&byte) = path.get(at) {
             let mut width = 1; // input bytes read in this step
             if byte == b'/' {
-                segment.end_at_slash()?; // 22, 23
-                segment = Segment::Empty;
+                segment.end_at_slash()?; // 22, 23, 26
+                segment = Segment::default();
                 output.write(path, at, width, [byte]);
             } else if byte == b'%' {
                 let decoded =
@@ -54,17 +54,19 @@ impl<'a> CanonicalPath<'a> {
                 match decoded {
                     b'/' => return Err(PathRejection::EncodedSlash), // 11
                     b'%' => return Err(PathRejection::DoubleEncoding), // 13
+                    b'?' | b'#' => return Err(PathRejection::EncodedDelimiter), // 25
                     _ => {}
                 }
-                width = ESCAPE_LEN;
+                let character = if decoded.is_ascii() {
+                    char::from(decoded)
+                } else {
+                    decode_character(path, at)? // 10, 20, 27
+                };
+                segment.push(character);
+                width = ESCAPE_LEN * character.len_utf8();
                 if is_literal(decoded) {
-                    segment = segment.push(decoded);
                     output.write(path, at, width, [decoded]); // 15, 16
                 } else {
-                    if !decoded.is_ascii() {
-                        width = encoded_character_len(path, at)?; // 10, 19, 20
-                    }
-                    segment = Segment::Other;
                     let escapes = path.iter().skip(at).take(width);
                     output.write(path, at, width, escapes.map(u8::to_ascii_uppercase)); // 17, 19
                 }
@@ -73,17 +75,26 @@ impl<'a> CanonicalPath<'a> {
                 if !is_literal(byte) {
                     return Err(PathRejection::InvalidCharacter); // 18, 21
                 }
-                segment = segment.push(byte);
+                segment.push(char::from(byte));
                 output.write(path, at, width, [byte]);
             }
             at += width;
         }
-        segment.end_at_path_end()?; // 23
+        segment.end_at_path_end()?; // 23, 26
         output.finish(path)
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Shows only the length, because paths can hold secrets such as reset tokens.
+impl fmt::Debug for CanonicalPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CanonicalPath")
+            .field("len", &self.0.len())
+            .finish()
     }
 }
 
@@ -112,6 +123,9 @@ pub enum PathRejection {
     PathParameter,
     EmptySegment,
     DotSegment,
+    EncodedDelimiter,
+    SegmentWhitespace,
+    LookalikeCharacter,
 }
 
 impl fmt::Display for PathRejection {
@@ -130,6 +144,9 @@ impl fmt::Display for PathRejection {
             Self::PathParameter => "path has a semicolon",
             Self::EmptySegment => "path has an empty segment",
             Self::DotSegment => "path has a dot segment",
+            Self::EncodedDelimiter => "path has an encoded question mark or number sign",
+            Self::SegmentWhitespace => "path has a segment that starts or ends with whitespace",
+            Self::LookalikeCharacter => "path has a look-alike of a structural character",
         })
     }
 }
@@ -161,10 +178,10 @@ fn decode_escape(path: &[u8], at: usize) -> Option<u8> {
     u8::try_from(high * 16 + low).ok()
 }
 
-/// Checks the encoded non-ASCII character at `at` and returns its length in the input.
+/// Decodes the percent-encoded non-ASCII character at `at`, or says why it is rejected.
 ///
 /// A sequence cut short by any other byte is invalid UTF-8, whatever that byte is.
-fn encoded_character_len(path: &[u8], at: usize) -> Result<usize, PathRejection> {
+fn decode_character(path: &[u8], at: usize) -> Result<char, PathRejection> {
     let len = match decode_escape(path, at) {
         Some(0xC2..=0xDF) => 2,
         Some(0xE0..=0xEF) => 3,
@@ -175,45 +192,77 @@ fn encoded_character_len(path: &[u8], at: usize) -> Result<usize, PathRejection>
     for (index, slot) in buffer.iter_mut().take(len).enumerate() {
         *slot = decode_escape(path, at + index * ESCAPE_LEN).ok_or(PathRejection::InvalidUtf8)?;
     }
-    let character = buffer.get(..len).unwrap_or_default();
-    let character = str::from_utf8(character).map_err(|_| PathRejection::InvalidUtf8)?; // 20
-    if character.chars().any(char::is_control) {
+    let character = buffer
+        .get(..len)
+        .and_then(|bytes| str::from_utf8(bytes).ok())
+        .and_then(|text| text.chars().next())
+        .ok_or(PathRejection::InvalidUtf8)?; // 20
+    if character.is_control() {
         return Err(PathRejection::ControlCharacter); // 10, U+0080 to U+009F
     }
-    Ok(len * ESCAPE_LEN)
+    if is_lookalike(character) {
+        return Err(PathRejection::LookalikeCharacter); // 27
+    }
+    Ok(character)
 }
 
-/// The decoded segment read so far, as far as rules 22 to 24 need it.
-#[derive(Clone, Copy)]
-enum Segment {
-    Empty,
-    Dot,
-    DotDot,
-    Other,
+/// Rule 27: characters that some upstreams turn into `.` `/` `\` `%` `;` `?` or `#`.
+fn is_lookalike(character: char) -> bool {
+    matches!(
+        character,
+        // The NFKC form contains one of them.
+        '\u{037E}'
+            | '\u{2024}'..='\u{2026}'
+            | '\u{2047}'..='\u{2049}'
+            | '\u{2100}' | '\u{2101}' | '\u{2105}' | '\u{2106}'
+            | '\u{2488}'..='\u{249B}'
+            | '\u{33C2}' | '\u{33C7}' | '\u{33D8}'
+            | '\u{FE14}' | '\u{FE16}' | '\u{FE19}' | '\u{FE30}'
+            | '\u{FE52}' | '\u{FE54}' | '\u{FE56}' | '\u{FE5F}' | '\u{FE68}' | '\u{FE6A}'
+            | '\u{FF03}' | '\u{FF05}' | '\u{FF0E}' | '\u{FF0F}'
+            | '\u{FF1B}' | '\u{FF1F}' | '\u{FF3C}'
+            | '\u{1F100}'
+            // Slash forms that glibc `iconv` converts.
+            | '\u{2044}' | '\u{2215}' | '\u{2216}'
+    )
+}
+
+/// What rules 22 to 24 and 26 need to know about the decoded segment read so far.
+#[derive(Default)]
+struct Segment {
+    characters: usize,
+    dots: usize,
+    starts_with_whitespace: bool,
+    ends_with_whitespace: bool,
 }
 
 impl Segment {
-    fn push(self, decoded: u8) -> Self {
-        match (self, decoded) {
-            (Self::Empty, b'.') => Self::Dot,
-            (Self::Dot, b'.') => Self::DotDot,
-            _ => Self::Other, // 24
+    fn push(&mut self, character: char) {
+        let whitespace = character.is_whitespace() || character == '\u{FEFF}';
+        if self.characters == 0 {
+            self.starts_with_whitespace = whitespace;
         }
+        self.ends_with_whitespace = whitespace;
+        self.characters += 1;
+        self.dots += usize::from(character == '.');
     }
 
-    fn end_at_slash(self) -> Result<(), PathRejection> {
-        match self {
-            Self::Empty => Err(PathRejection::EmptySegment), // 22
-            Self::Dot | Self::DotDot => Err(PathRejection::DotSegment), // 23
-            Self::Other => Ok(()),
+    fn end_at_slash(&self) -> Result<(), PathRejection> {
+        if self.characters == 0 {
+            return Err(PathRejection::EmptySegment); // 22
         }
+        self.end_at_path_end()
     }
 
-    fn end_at_path_end(self) -> Result<(), PathRejection> {
-        match self {
-            Self::Dot | Self::DotDot => Err(PathRejection::DotSegment), // 23
-            Self::Empty | Self::Other => Ok(()), // 6, 7: root or trailing slash
+    /// An empty segment is fine here: it is the root or follows a trailing slash (6, 7).
+    fn end_at_path_end(&self) -> Result<(), PathRejection> {
+        if self.dots == self.characters && matches!(self.dots, 1 | 2) {
+            return Err(PathRejection::DotSegment); // 23, 24
         }
+        if self.starts_with_whitespace || self.ends_with_whitespace {
+            return Err(PathRejection::SegmentWhitespace); // 26
+        }
+        Ok(())
     }
 }
 
