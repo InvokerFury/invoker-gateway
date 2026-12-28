@@ -30,6 +30,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `rustc --version` in the repository prints 1.100.1, and `cargo metadata --no-deps` lists only `gateway-core` with edition 2024
   - Adding an `unsafe` block, `.unwrap()`, `.expect()`, `x[0]` or `panic!()` to non-test code, one at a time, fails clippy each time
   - `cargo tree -p gateway-core -e normal` shows only `gateway-core`
+  - Lints also reject `todo!`, `unimplemented!`, `unreachable!`, string slicing, `split_at` and an `allow` without a reason; `unsafe_code` is `forbid`; release builds keep overflow checks (SEC-005)
 - **Security impact:** Lints prevent panics on request paths
 - **Performance impact:** none
 - **Test requirements:** Commands above, run by qa from a clean clone
@@ -46,6 +47,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - A pull request with a formatting error, a clippy warning, a failing test or a known-vulnerable dependency fails, each shown once
   - Actions are pinned by commit SHA and the token is read-only
+  - CI fails if a package under `crates/` lacks `[lints] workspace = true`, shown with a broken branch
+  - CI runs `cargo test --release --manifest-path tests/security/Cargo.toml`
+  - `cargo audit` covers the root, fuzz and `tests/security` lock files
 - **Security impact:** Supply chain and secret leakage
 - **Performance impact:** none
 - **Test requirements:** Four deliberately broken branches
@@ -60,7 +64,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Dependencies:** IGW-002
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - Every example in the 24 rules of `docs/architecture/path-normalisation.md` is a unit test asserting the exact output or rejection
+  - Every example in the 27 rules of `docs/architecture/path-normalisation.md` is a unit test asserting the exact output or rejection
   - Boundaries: 8192 bytes accepted and 8193 gives `TooLong`; `/a/../%zz` gives `DotSegment`, `/..%2fa` gives `EncodedSlash`, `/%C3%zz` gives `InvalidUtf8`
   - Property tests cover the 4 guarantees, with a generator that mixes path fragments and random bytes, and paired inputs that decode to the same bytes
   - No panic for arbitrary bytes from 0 to 64 KiB
@@ -68,6 +72,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `split_target`: `/a` gives no query, `/a?` an empty query, `/a?b?c` gives `b?c`, query bytes unchanged
   - `Debug` and `Display` of a rejection contain no input bytes
   - The fuzz target asserts the guarantees and runs 60 seconds with `-max_len=9000` without a crash
+  - `Debug` of `CanonicalPath` shows only the length (SEC-004)
+  - The documented fuzz command uses a committed dictionary
 - **Security impact:** Prevents policy bypass through path confusion
 - **Performance impact:** On the request path; already canonical input should not allocate
 - **Test requirements:** Unit tests, property tests, a fuzz target
@@ -85,6 +91,11 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Unknown fields, dangling references and conflicting routes are rejected with the location
   - The same file always gives an identical snapshot
   - Secrets are references, never values, and `Debug` output contains none
+  - A route path that is not canonical is rejected; the error shows the location and the canonical form, or the rejection reason
+  - Prefix `/admin` matches `/admin`, `/admin/` and `/admin/x`, but not `/administrator` or `/admin.json`. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/` itself, is rejected
+  - The longest match wins, then exact over prefix, whatever the order in the file
+  - With prefix `/` and exact `/admin`, the lookup returns no route for `/Admin`, `/admin/`, `/admin.json` and `/ADMIN.json/`, and returns `/` for `/administrator`
+  - Two routes of the same kind and host that differ only in case or a trailing slash are rejected
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit tests with valid and invalid files
@@ -105,6 +116,12 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Header, body and time limits come from configuration and are enforced
   - Upstream certificates are verified, and h2c is off by default
   - In-flight requests finish on SIGTERM within the configured time
+  - Real sockets with a recording upstream: every rejected path gives 400 and the upstream sees no connection, including `http://h/admin`, `OPTIONS *` and Pingora's changed targets listed in the path contract
+  - `/%61dmin?x=%2e` reaches the upstream as `/admin?x=%2e` over HTTP/1.1 and HTTP/2
+  - A rewritten path is parsed again; a rejected result gives 500 and no upstream contact
+  - `X-Original-URL`, `X_Original_URL`, `X-Rewrite-URL`, `X-Forwarded-Uri`, `X-Forwarded-Prefix`, `Forwarded`, `X-Envoy-Original-Path` and `X-Replaced-Path` from the client do not reach the upstream, in any letter case (SEC-003)
+  - `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` give 400, also with `_` for `-`
+  - No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`, and `uri.path()` is not used for decisions
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -139,6 +156,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Authorization, cookies and query values never appear in logs, shown by test
   - Readiness fails when no valid snapshot is loaded
   - Health output reveals no versions or upstream addresses
+  - After a request with a malformed header, an `Authorization` value and a query, none of these values appears in the logs at any level, including Pingora's own messages (SEC-007)
 - **Security impact:** Data leakage
 - **Performance impact:** Logging must not block requests
 - **Test requirements:** Integration tests that search the log output
@@ -158,6 +176,24 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-010: Policy matching on path variants
+
+- **Description:** Path conditions in the policy engine, so that spelling variants of a path cannot avoid a deny. Phase 4, recorded now because of SEC-002.
+- **Priority:** P1
+- **Dependencies:** IGW-005
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - A deny condition on `/admin` also denies `/Admin`, `/admin/` and `/admin.json`, but not `/administrator`. A deny on prefix `/admin` also denies `/Admin/x`
+  - An allow condition on `/admin` does not allow any of those variants
+  - Property: for any route table and path, changing ASCII case or adding `/` or `.json` never turns a deny into an allow
+  - The policy engine takes a `CanonicalPath`, not a string
+- **Security impact:** Prevents policy bypass at upstreams that ignore case, a trailing slash or a suffix
+- **Performance impact:** On the request path
+- **Test requirements:** Unit and property tests
 - **Status:** TODO
 - **Evidence:** none
 - **Verified by:** pending

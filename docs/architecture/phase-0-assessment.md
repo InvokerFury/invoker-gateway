@@ -112,7 +112,7 @@ All missing. The data model waits until Phase 4 has fixed the policy semantics; 
 | Breaking change or advisory in Pingora | High | High | Exact version pin, wrap it in `gateway-proxy`, conformance suite on each upgrade |
 | Framing conflicts invisible to filters | Certain | High | IGW-007 before any exposure to untrusted traffic |
 | Agents approve each other's work | Medium | High | Independent criteria, no shared summaries, owner review |
-| Hook guard bypassed by a script | Medium | Medium | Owner reviews each merge, sandboxing. GitHub refuses branch protection for this private repository on the current plan, so nothing on the server blocks a push to `main` |
+| Hook guard bypassed by a script | Medium | Medium | Owner reviews each merge, sandboxing. Branch protection on `main` is available but not yet switched on, so nothing on the server blocks a push |
 | Scope: 12 phases for a small team | High | Medium | One slice at a time, no agent added before its trigger |
 
 ## 10. Plan and first slice
