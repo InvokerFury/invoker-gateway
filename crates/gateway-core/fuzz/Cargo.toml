@@ -1,0 +1,27 @@
+# Fuzzing needs a nightly compiler; the product does not. Run from crates/gateway-core:
+#
+#   cargo install cargo-fuzz --version 0.13.2 --locked
+#   rustup toolchain install nightly-2026-12-20 --profile minimal
+#   cargo +nightly-2026-12-20 fuzz run parse_path -- -max_len=9000 -max_total_time=60
+[package]
+name = "gateway-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+gateway-core = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "parse_path"
+path = "fuzz_targets/parse_path.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so the root workspace never builds it.
+[workspace]
