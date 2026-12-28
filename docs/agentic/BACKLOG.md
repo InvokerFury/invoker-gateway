@@ -26,9 +26,10 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Dependencies:** IGW-001
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - `cargo build`, `fmt --check`, `clippy -D warnings` and `test` pass from a clean clone
-  - Toolchain and edition are pinned in the repository
-  - Workspace lints deny `unsafe_code` and warn on `unwrap_used`, `expect_used` and `indexing_slicing`
+  - In a clean clone these exit 0: `cargo build --workspace --locked`, `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`
+  - `rustc --version` in the repository prints 1.100.1, and `cargo metadata --no-deps` lists only `gateway-core` with edition 2024
+  - Adding an `unsafe` block, `.unwrap()`, `.expect()`, `x[0]` or `panic!()` to non-test code, one at a time, fails clippy each time
+  - `cargo tree -p gateway-core -e normal` shows only `gateway-core`
 - **Security impact:** Lints prevent panics on request paths
 - **Performance impact:** none
 - **Test requirements:** Commands above, run by qa from a clean clone
@@ -59,14 +60,18 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Dependencies:** IGW-002
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - The rules for dot segments, `%2e`, `%2f`, `%5c`, double encoding, `//`, `;`, NUL, invalid percent sequences and invalid UTF-8 are documented, and each has a test
-  - Property: normalising twice gives the same result
-  - Property: no accepted result contains a dot segment, an encoded separator or a control character
-  - No input up to 64 KiB panics
+  - Every example in the 24 rules of `docs/architecture/path-normalisation.md` is a unit test asserting the exact output or rejection
+  - Boundaries: 8192 bytes accepted and 8193 gives `TooLong`; `/a/../%zz` gives `DotSegment`, `/..%2fa` gives `EncodedSlash`, `/%C3%zz` gives `InvalidUtf8`
+  - Property tests cover the 4 guarantees, with a generator that mixes path fragments and random bytes, and paired inputs that decode to the same bytes
+  - No panic for arbitrary bytes from 0 to 64 KiB
+  - Canonical input is borrowed: `as_str().as_ptr()` equals the input pointer
+  - `split_target`: `/a` gives no query, `/a?` an empty query, `/a?b?c` gives `b?c`, query bytes unchanged
+  - `Debug` and `Display` of a rejection contain no input bytes
+  - The fuzz target asserts the guarantees and runs 60 seconds with `-max_len=9000` without a crash
 - **Security impact:** Prevents policy bypass through path confusion
 - **Performance impact:** On the request path; already canonical input should not allocate
 - **Test requirements:** Unit tests, property tests, a fuzz target
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 

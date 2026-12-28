@@ -5,4 +5,4 @@
 | Task | Status | Waiting on |
 |---|---|---|
 | IGW-002 | IN_PROGRESS | |
-| IGW-004 | TODO | IGW-002 |
+| IGW-004 | IN_PROGRESS | |
