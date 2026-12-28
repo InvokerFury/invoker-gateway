@@ -25,6 +25,17 @@ fn decode(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Rule 27. All but the last three were recomputed with NFKC and NFKD (Unicode 15.1).
+fn lookalike(c: char) -> bool {
+    const LIST: &[u32] = &[
+        0x37E, 0x2024, 0x2025, 0x2026, 0x2047, 0x2048, 0x2049, 0x2100, 0x2101, 0x2105, 0x2106,
+        0x33C2, 0x33C7, 0x33D8, 0xFE14, 0xFE16, 0xFE19, 0xFE30, 0xFE52, 0xFE54, 0xFE56, 0xFE5F,
+        0xFE68, 0xFE6A, 0xFF03, 0xFF05, 0xFF0E, 0xFF0F, 0xFF1B, 0xFF1F, 0xFF3C, 0x1F100, 0x2044,
+        0x2215, 0x2216,
+    ];
+    LIST.contains(&(c as u32)) || (0x2488..=0x249B).contains(&(c as u32))
+}
+
 /// Second implementation of the contract: whole segments and sets instead of a state machine.
 fn oracle(input: &[u8]) -> Option<String> {
     if input.len() > 8192 || input.first() != Some(&b'/') {
@@ -42,7 +53,8 @@ fn oracle(input: &[u8]) -> Option<String> {
         if (text.is_empty() && !last)
             || text == "."
             || text == ".."
-            || text.contains(|c: char| c.is_control() || "/\\%;".contains(c))
+            || text.contains(|c: char| c.is_control() || "/\\%;?#".contains(c) || lookalike(c))
+            || text.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}') != text
         {
             return None;
         }
@@ -100,8 +112,36 @@ fn matches_oracle_for_every_encoded_sequence() {
 }
 
 const TOKENS: &[&str] = &[
-    "/", ".", "..", "%2e", "%2E", "%2f", "%5C", "\\", ";", "%3b", "%25", "%", "%2", "2e", "%00",
-    "%c3", "%a9", "%C2", "%85", "%61", "A", "%3f", "?", "%20", "#", "é", "%c0%ae", "%u002e",
+    "/",
+    ".",
+    "..",
+    "%2e",
+    "%2E",
+    "%2f",
+    "%5C",
+    "\\",
+    ";",
+    "%3b",
+    "%25",
+    "%",
+    "%2",
+    "2e",
+    "%00",
+    "%c3",
+    "%a9",
+    "%C2",
+    "%85",
+    "%61",
+    "A",
+    "%3f",
+    "?",
+    "%20",
+    "#",
+    "é",
+    "%c0%ae",
+    "%u002e",
+    "%C2%A0",
+    "%ef%bc%8f",
 ];
 
 fn for_each_token_path(mut visit: impl FnMut(&[u8])) {
@@ -172,6 +212,52 @@ fn upstream_models_agree_with_policy() {
     assert!(accepted > 1000);
 }
 
+/// Every Unicode character inside, first and last in a segment.
+#[test]
+fn matches_oracle_for_every_character() {
+    for c in '\u{80}'..=char::MAX {
+        let mut buffer = [0; 4];
+        let bytes = c.encode_utf8(&mut buffer).bytes();
+        let hex: String = bytes.map(|byte| format!("%{byte:02x}")).collect();
+        check(format!("/a{hex}b").as_bytes());
+        check(format!("/{hex}b/c").as_bytes());
+        check(format!("/a{hex}").as_bytes());
+    }
+}
+
+/// "Near match" as the contract words it, for an exact or a prefix path.
+fn near_match(path: &str, request: &str, exact: bool) -> bool {
+    let Some(head) = request.get(..path.len()) else {
+        return false;
+    };
+    let rest = &request[path.len()..];
+    let boundary = rest.is_empty() || rest.starts_with(['/', '.']);
+    let below = rest
+        .split_once('/')
+        .is_some_and(|(_, below)| !below.is_empty());
+    head.eq_ignore_ascii_case(path) && boundary && !(exact && below)
+}
+
+#[test]
+fn near_match_covers_the_documented_variants() {
+    for request in ["/admin", "/Admin", "/admin/", "/admin.json", "/ADMIN.json/"] {
+        assert!(near_match("/admin", request, true), "{request}");
+    }
+    assert!(near_match("/admin", "/Admin/x", false));
+    assert!(!near_match("/admin", "/administrator", false));
+}
+
+/// A deny that uses only the near match misses these requests.
+#[test]
+#[ignore = "SEC-008 is open: change near_match with the contract"]
+fn sec_008_near_match_handles_paths_that_end_in_a_slash() {
+    assert!(near_match("/", "/orders", false), "deny on prefix /");
+    assert!(
+        near_match("/admin/", "/admin", true),
+        "deny on exact /admin/"
+    );
+}
+
 fn accepted(inputs: &[&str]) -> Vec<String> {
     let parsed = inputs
         .iter()
@@ -180,20 +266,18 @@ fn accepted(inputs: &[&str]) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "SEC-001 is open"]
 fn sec_001_encoded_delimiters_are_rejected() {
     let inputs = [
         "/admin%3F",
         "/admin%3f.css",
         "/admin%23x",
         "/admin%20",
-        "/admin%20x",
+        "/%20admin",
     ];
     assert_eq!(accepted(&inputs), [""; 0]);
 }
 
 #[test]
-#[ignore = "SEC-004 is open"]
 fn sec_004_debug_hides_the_path() {
     let path = CanonicalPath::parse(b"/reset/TOKEN").unwrap();
     assert!(!format!("{path:?}").contains("TOKEN"));
@@ -201,7 +285,6 @@ fn sec_004_debug_hides_the_path() {
 
 /// U+FF0E full-width dots, U+FF0F full-width slash, U+2025 two-dot leader.
 #[test]
-#[ignore = "SEC-006 is open"]
 fn sec_006_compatibility_forms_of_dot_and_slash_are_rejected() {
     let inputs = [
         "/a/%EF%BC%8E%EF%BC%8E/b",

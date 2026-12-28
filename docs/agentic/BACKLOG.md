@@ -34,9 +34,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Lints prevent panics on request paths
 - **Performance impact:** none
 - **Test requirements:** Commands above, run by qa from a clean clone
-- **Status:** IN_PROGRESS
-- **Evidence:** none
-- **Verified by:** pending
+- **Status:** REVIEW
+- **Evidence:** Branch `feat/igw-002-004-impl`, code at a2599df with the QA tests committed after it. `docs/agentic/TEST_REPORT.md`: build, fmt, clippy and test pass from a clean clone
+- **Verified by:** qa and security
 
 ### IGW-003: CI quality gates for Rust
 
@@ -77,15 +77,15 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Prevents policy bypass through path confusion
 - **Performance impact:** On the request path; already canonical input should not allocate
 - **Test requirements:** Unit tests, property tests, a fuzz target
-- **Status:** IN_PROGRESS
-- **Evidence:** none
-- **Verified by:** pending
+- **Status:** REVIEW
+- **Evidence:** Branch `feat/igw-002-004-impl`, code at a2599df. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-010 awaits the owner)
+- **Verified by:** qa and security
 
 ### IGW-005: Configuration schema and validation
 
 - **Description:** `gateway-config`: versioned file with listeners, routes and static upstreams, compiled into an immutable snapshot.
 - **Priority:** P1
-- **Dependencies:** IGW-004
+- **Dependencies:** IGW-004, IGW-011
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
   - Unknown fields, dangling references and conflicting routes are rejected with the location
@@ -107,7 +107,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 - **Description:** `gateway-proxy`: one listener, routes from the snapshot, static upstream. Spec section 3.1.
 - **Priority:** P1
-- **Dependencies:** IGW-005, IGW-007
+- **Dependencies:** IGW-005, IGW-007, IGW-011
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
   - Unmatched routes give 404 and never reach an upstream
@@ -194,6 +194,24 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Prevents policy bypass at upstreams that ignore case, a trailing slash or a suffix
 - **Performance impact:** On the request path
 - **Test requirements:** Unit and property tests
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-011: Close the matching and header gaps in the path contract
+
+- **Description:** Fix SEC-008 (near match misses paths ending in `/`, and exceptions to a deny are undefined) and SEC-009 (`SCRIPT_NAME` and similar headers are not removed) in `docs/architecture/path-normalisation.md`, then carry the result into IGW-005, IGW-006 and IGW-010.
+- **Priority:** P0
+- **Dependencies:** IGW-004
+- **Assigned agent:** architect
+- **Acceptance criteria:**
+  - A deny on `/admin/` also covers `/admin`, and a deny on prefix `/` covers every path
+  - The contract says how an exception to a deny matches, and `/Public` does not pass an exception for `/public`
+  - `Script-Name`, `Path-Info`, `Remote-User` and headers with `_` in their name are covered by the ingress rule
+  - The ignored SEC-008 test in `tests/security` passes against the revised contract
+- **Security impact:** Prevents policy bypass in the router and policy engine
+- **Performance impact:** none, contract only
+- **Test requirements:** The model in `tests/security`, reviewed by security
 - **Status:** TODO
 - **Evidence:** none
 - **Verified by:** pending

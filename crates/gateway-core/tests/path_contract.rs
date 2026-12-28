@@ -1,11 +1,13 @@
-//! QA checks for IGW-004, written from `docs/architecture/path-normalisation.md`
-//! before the implementation was read. `oracle` lists every fault with the
-//! position where the contract says it is noticed and takes the earliest one.
+//! QA checks for IGW-004, written from `docs/architecture/path-normalisation.md`,
+//! not from the implementation. `oracle` lists every fault with the position
+//! where the contract says it is noticed and takes the earliest one.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::panic
+    clippy::string_slice,
+    clippy::panic,
+    reason = "test code: a panic is a failed test"
 )]
 
 use std::fmt::Write as _;
@@ -40,7 +42,44 @@ fn tokens(input: &[u8]) -> Vec<(usize, Tok)> {
 
 const UNRESERVED_MARKS: &[u8] = b"-._~";
 const RULE_16: &[u8] = b"!$&'()*+,=:@";
-const RULE_17: &[u8] = b" \"#<>?[]^`{|}";
+const RULE_17: &[u8] = b" \"<>[]^`{|}";
+
+/// Unicode `White_Space` that is not a control character, and U+FEFF.
+fn is_space(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x20 | 0xA0 | 0x1680 | 0x2000
+            ..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF
+    )
+}
+
+/// Rule 27. The first 52 were recomputed from the NFKC forms in Unicode 15.1.
+const LOOKALIKES: &str = "\u{37E}\u{2024}\u{2025}\u{2026}\u{2047}\u{2048}\u{2049}\u{2100}\
+    \u{2101}\u{2105}\u{2106}\u{2488}\u{2489}\u{248A}\u{248B}\u{248C}\u{248D}\u{248E}\u{248F}\
+    \u{2490}\u{2491}\u{2492}\u{2493}\u{2494}\u{2495}\u{2496}\u{2497}\u{2498}\u{2499}\u{249A}\
+    \u{249B}\u{33C2}\u{33C7}\u{33D8}\u{FE14}\u{FE16}\u{FE19}\u{FE30}\u{FE52}\u{FE54}\u{FE56}\
+    \u{FE5F}\u{FE68}\u{FE6A}\u{FF03}\u{FF05}\u{FF0E}\u{FF0F}\u{FF1B}\u{FF1F}\u{FF3C}\u{1F100}\
+    \u{2044}\u{2215}\u{2216}";
+
+/// Why an encoded non-ASCII character is refused wherever it stands.
+fn character_fault(c: char) -> Option<PathRejection> {
+    match c {
+        '\u{80}'..='\u{9f}' => Some(ControlCharacter),
+        _ if LOOKALIKES.contains(c) => Some(LookalikeCharacter),
+        _ => None,
+    }
+}
+
+/// Why a decoded segment is refused when it ends.
+fn segment_fault(segment: &[u8], is_last: bool) -> Option<PathRejection> {
+    let text = String::from_utf8_lossy(segment);
+    match &*text {
+        "" if !is_last => Some(EmptySegment),
+        "." | ".." => Some(DotSegment),
+        t if t.starts_with(is_space) || t.ends_with(is_space) => Some(SegmentWhitespace),
+        _ => None,
+    }
+}
 
 fn token_fault(tok: Tok) -> Option<PathRejection> {
     let (byte, encoded) = match tok {
@@ -54,7 +93,8 @@ fn token_fault(tok: Tok) -> Option<PathRejection> {
         b';' => Some(PathParameter),
         b'/' if encoded => Some(EncodedSlash),
         b'%' if encoded => Some(DoubleEncoding),
-        0x80.. if !encoded => Some(InvalidCharacter),
+        b'?' | b'#' if encoded => Some(EncodedDelimiter),
+        b'?' | b'#' | 0x80.. if !encoded => Some(InvalidCharacter),
         b if !encoded && RULE_17.contains(&b) => Some(InvalidCharacter),
         _ => None,
     }
@@ -71,52 +111,41 @@ fn oracle(input: &[u8]) -> Result<String, PathRejection> {
         return Err(NotOriginForm);
     }
     let toks = tokens(input);
-    // (offset, order at that offset, reason): a run ends before its segment
-    // ends, and both come before the next byte is read.
+    // (offset, order at that offset, reason): a segment ends before the byte
+    // that ends it is read.
     let mut faults: Vec<(usize, u8, PathRejection)> = Vec::new();
     for (at, tok) in &toks {
         faults.extend(token_fault(*tok).map(|r| (*at, 2, r)));
     }
 
-    let mut run: Vec<u8> = Vec::new();
-    for (at, tok) in toks.iter().copied().chain([(input.len(), Tok::Raw(b'/'))]) {
-        if let Tok::Enc(b @ 0x80..) = tok {
-            run.push(b);
+    // Encoded characters, one at a time, each fault at the character's first byte.
+    let encoded_high = |tok: &(usize, Tok)| matches!(tok.1, Tok::Enc(0x80..));
+    for run in toks.chunk_by(|a, b| encoded_high(a) && encoded_high(b)) {
+        if !encoded_high(&run[0]) {
             continue;
         }
-        // Inside a run, too, the first fault from the left decides. The contract
-        // does not spell this out for `%C2%80%80`; either reason rejects it.
-        let valid = match std::str::from_utf8(&run) {
-            Ok(_) => run.len(),
-            Err(e) => e.valid_up_to(),
-        };
-        let prefix = std::str::from_utf8(&run[..valid]).unwrap();
-        if prefix.chars().any(|c| ('\u{80}'..='\u{9f}').contains(&c)) {
-            faults.push((at, 0, ControlCharacter));
-        } else if valid < run.len() {
-            faults.push((at, 0, InvalidUtf8));
+        let bytes: Vec<u8> = decode_tokens(run);
+        let mut index = 0;
+        for chunk in bytes.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                faults.extend(character_fault(c).map(|r| (run[index].0, 2, r)));
+                index += c.len_utf8();
+            }
+            if !chunk.invalid().is_empty() {
+                faults.push((run[index].0, 2, InvalidUtf8));
+                index += chunk.invalid().len();
+            }
         }
-        run.clear();
     }
 
-    let mut segment: Vec<u8> = Vec::new();
-    for (at, tok) in toks.iter().skip(1) {
-        match tok {
-            Tok::Raw(b'/') => {
-                if segment.is_empty() {
-                    faults.push((*at, 1, EmptySegment));
-                }
-                if segment == b"." || segment == b".." {
-                    faults.push((*at, 1, DotSegment));
-                }
-                segment.clear();
-            }
-            Tok::Raw(b) | Tok::Enc(b) => segment.push(*b),
-            Tok::Broken => segment.push(b'%'),
-        }
-    }
-    if segment == b"." || segment == b".." {
-        faults.push((input.len(), 1, DotSegment));
+    let ends = |tok: &(usize, Tok)| tok.1 == Tok::Raw(b'/');
+    let segments: Vec<_> = toks[1..].split(ends).collect();
+    let mut end = 0;
+    for (i, segment) in segments.iter().enumerate() {
+        end += 1 + segment.len(); // index of the token that ends this segment
+        let at = toks.get(end).map_or(input.len(), |t| t.0);
+        let fault = segment_fault(&decode_tokens(segment), i + 1 == segments.len());
+        faults.extend(fault.map(|r| (at, 1, r)));
     }
 
     if let Some((_, _, reason)) = faults.into_iter().min_by_key(|f| (f.0, f.1)) {
@@ -133,7 +162,7 @@ fn oracle(input: &[u8]) -> Result<String, PathRejection> {
                 write!(out, "%{b:02X}").unwrap();
             }
             Tok::Raw(b) | Tok::Enc(b) => out.push(b as char),
-            Tok::Broken => unreachable!(),
+            Tok::Broken => panic!("a broken escape is a fault"),
         }
     }
     Ok(out)
@@ -143,14 +172,16 @@ fn parse(input: &[u8]) -> Result<String, PathRejection> {
     CanonicalPath::parse(input).map(|p| p.as_str().to_owned())
 }
 
+fn decode_tokens(tokens: &[(usize, Tok)]) -> Vec<u8> {
+    let byte = |t: &(usize, Tok)| match t.1 {
+        Tok::Raw(b) | Tok::Enc(b) => b,
+        Tok::Broken => b'%',
+    };
+    tokens.iter().map(byte).collect()
+}
+
 fn decode(path: &[u8]) -> Vec<u8> {
-    tokens(path)
-        .into_iter()
-        .map(|(_, t)| match t {
-            Tok::Raw(b) | Tok::Enc(b) => b,
-            Tok::Broken => panic!("broken escape in accepted path"),
-        })
-        .collect()
+    decode_tokens(&tokens(path))
 }
 
 /// The oracle's answer, and the four guarantees checked without the oracle.
@@ -172,7 +203,9 @@ fn check(input: &[u8]) {
     );
     let text = std::str::from_utf8(&decoded).expect("G4 decoded result is UTF-8");
     assert!(
-        !text.chars().any(|c| c.is_control() || "\\;%".contains(c)),
+        !text
+            .chars()
+            .any(|c| c.is_control() || "\\;%?#".contains(c) || LOOKALIKES.contains(c)),
         "G4 {shown:?}"
     );
     let segments: Vec<&str> = text[1..].split('/').collect();
@@ -180,6 +213,10 @@ fn check(input: &[u8]) {
     assert!(
         !segments[..segments.len() - 1].contains(&""),
         "G4 empty {shown:?}"
+    );
+    assert!(
+        segments.iter().all(|s| s.trim_matches(is_space) == *s),
+        "G4 whitespace {shown:?}"
     );
 }
 
@@ -228,7 +265,26 @@ fn rule_table() {
         (b"/a/..", DotSegment),
         (b"/%2e%2E/a", DotSegment),
         (b"/.%2e", DotSegment),
+        (b"/admin%3Fx", EncodedDelimiter),
+        (b"/a%3f", EncodedDelimiter),
+        (b"/admin%23x", EncodedDelimiter),
+        (b"/admin%20", SegmentWhitespace),
+        (b"/%20admin", SegmentWhitespace),
+        (b"/%20/a", SegmentWhitespace),
+        (b"/..%20/a", SegmentWhitespace),
+        (b"/a%C2%A0", SegmentWhitespace),
+        (b"/%EF%BB%BFa", SegmentWhitespace),
+        (b"/a/%EF%BC%8E%EF%BC%8E/b", LookalikeCharacter),
+        (b"/a/%E2%80%A5/b", LookalikeCharacter),
+        (b"/a%EF%BC%8Fadmin", LookalikeCharacter),
+        (b"/a%E2%81%84b", LookalikeCharacter),
         // Order of checks
+        (b"/%C2%80%80", ControlCharacter),
+        (b"/%C2%85%FF", ControlCharacter),
+        (b"/%FF%C2%85", InvalidUtf8),
+        (b"/%EF%BC%8F%C2%85", LookalikeCharacter),
+        (b"/%20a%3F", EncodedDelimiter),
+        (b"/%20a/..", SegmentWhitespace),
         (b"/a/../%zz", DotSegment),
         (b"/..%2fa", EncodedSlash),
         (b"/%C3%zz", InvalidUtf8),
@@ -253,7 +309,7 @@ fn rule_table() {
         ("/x%3Acancel", "/x:cancel"),
         ("/%2B62", "/+62"),
         ("/a%20b", "/a%20b"),
-        ("/a%3fb", "/a%3Fb"),
+        ("/a%c2%a0b", "/a%C2%A0b"),
         ("/a%5b1%5d", "/a%5B1%5D"),
         ("/%c3%a9", "/%C3%A9"),
         ("/...", "/..."),
@@ -282,6 +338,9 @@ fn length_boundaries() {
         ("%C3", InvalidUtf8),
         ("%2", InvalidPercentEncoding),
         ("//", EmptySegment),
+        ("%20", SegmentWhitespace),
+        ("%EF%BB%BF", SegmentWhitespace),
+        ("%EF%BC%8F", LookalikeCharacter),
     ] {
         let mut p = path(8192 - tail.len());
         p.extend_from_slice(tail.as_bytes());
@@ -294,8 +353,28 @@ fn length_boundaries() {
 #[test]
 fn exhaustive_short_fragment_sequences() {
     const F: &[&[u8]] = &[
-        b"/", b".", b"%2e", b"%2F", b"a", b"%", b"%C3", b"%a9", b"%C2", b"%85", b"%zz", b";",
-        b"%25", b"\\", b"?", b"%20", b"%3a", b"%0A", b"\xc3", b"2",
+        b"/",
+        b".",
+        b"%2e",
+        b"%2F",
+        b"a",
+        b"%",
+        b"%C3",
+        b"%a9",
+        b"%C2",
+        b"%85",
+        b"%zz",
+        b";",
+        b"%25",
+        b"?",
+        b"%20",
+        b"%3a",
+        b"\xc3",
+        b"%3F",
+        b"%C2%A0",
+        b"%EF%BC%8E",
+        b"%EF",
+        b"%BC",
     ];
     fn go(buf: &mut Vec<u8>, depth: usize) {
         check(buf);
@@ -322,21 +401,54 @@ fn all_byte_pairs_raw_and_encoded() {
     }
 }
 
-/// Covers every UTF-8 length boundary and the C1 range.
+/// Every non-ASCII character inside a segment, and at its start and end.
 #[test]
 fn every_unicode_scalar_encoded() {
+    assert_eq!(LOOKALIKES.chars().count(), 55);
     for c in '\u{80}'..=char::MAX {
-        let mut path = String::from("/");
+        let mut encoded = String::new();
         for b in c.encode_utf8(&mut [0; 4]).bytes() {
-            write!(path, "%{b:02X}").unwrap();
+            write!(encoded, "%{b:02X}").unwrap();
         }
-        let want = if c <= '\u{9f}' {
-            Err(ControlCharacter)
-        } else {
-            Ok(path.clone())
-        };
-        assert_eq!(parse(path.as_bytes()), want, "{c:?}");
+        let anywhere = character_fault(c);
+        let at_edge = anywhere.or(is_space(c).then_some(SegmentWhitespace));
+        for (path, fault) in [
+            (format!("/a{encoded}b"), anywhere),
+            (format!("/{encoded}b"), at_edge),
+            (format!("/a{encoded}"), at_edge),
+            (format!("/a{encoded}/b"), at_edge),
+        ] {
+            let want = fault.map_or(Ok(path.as_str()), Err);
+            assert_eq!(
+                parse(path.as_bytes()).as_deref(),
+                want.as_ref().copied(),
+                "{c:?}"
+            );
+        }
     }
+}
+
+/// `Debug` gives away the length and nothing else, and there is no `Display`.
+#[test]
+fn canonical_path_does_not_print_itself() {
+    let show = |path: &str| {
+        let path = CanonicalPath::parse(path.as_bytes()).unwrap();
+        format!("{path:?} {path:#?} {:?}", Some(&path))
+    };
+    for (a, b) in [("/reset/QZ7tok", "/other/aaaaaa"), ("/%51Z7", "/abc")] {
+        assert_eq!(show(a), show(b));
+        assert!(!show(a).contains("QZ7"));
+    }
+    assert!(show("/abc").contains('4'));
+
+    // Does not compile if `CanonicalPath` implements `Display`.
+    trait NoDisplay<Marker> {
+        fn holds() {}
+    }
+    struct Displayed;
+    impl<T> NoDisplay<()> for T {}
+    impl<T: std::fmt::Display> NoDisplay<Displayed> for T {}
+    <CanonicalPath<'static> as NoDisplay<_>>::holds();
 }
 
 #[test]
@@ -383,6 +495,9 @@ fn rejection_text_is_constant_per_reason() {
         (b"/QZ7;", b"/%3b"),
         (b"/QZ7//", b"//"),
         (b"/QZ7/..", b"/."),
+        (b"/QZ7%3F", b"/%23"),
+        (b"/QZ7%20", b"/%C2%A0a"),
+        (b"/QZ7%EF%BC%8F", b"/%E2%80%A5"),
         (&[b'Q'; 9000], &[b'/'; 8193]),
     ];
     for (a, b) in pairs {
@@ -425,7 +540,11 @@ fn fragment() -> impl Strategy<Value = Vec<u8>> {
         3 => Just(b"/".to_vec()),
         2 => Just(b".".to_vec()),
         4 => "[a-zA-Z0-9~_:@!-]{1,4}".prop_map(String::into_bytes),
-        4 => any::<char>().prop_map(|c| {
+        4 => prop_oneof![
+            4 => any::<char>(),
+            1 => prop::sample::select(LOOKALIKES.chars().collect::<Vec<_>>()),
+            1 => prop::sample::select(vec![' ', '\u{A0}', '\u{2003}', '\u{3000}', '\u{FEFF}']),
+        ].prop_map(|c| {
             c.to_string().bytes().map(|b| format!("%{b:02x}")).collect::<String>().into_bytes()
         }),
         1 => any::<u8>().prop_map(|b| format!("%{b:02X}").into_bytes()),
@@ -455,7 +574,7 @@ proptest! {
             let mut out = String::new();
             for (i, b) in text.bytes().enumerate() {
                 let (encode, upper) = pick(i);
-                let must = b >= 0x80 || RULE_17.contains(&b);
+                let must = b >= 0x80 || b == b'?' || RULE_17.contains(&b);
                 let may = if b == b'/' { i > 0 && encode_slash } else { true };
                 match (must || (encode && may), upper) {
                     (false, _) => out.push(b as char),

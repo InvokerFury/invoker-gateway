@@ -4,19 +4,62 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 
 | ID | Severity | Finding | Task | Status |
 |---|---|---|---|---|
-| SEC-001 | medium | Encoded `?`, `#` and space are accepted, although some upstreams read them as delimiters | IGW-004 | open |
-| SEC-002 | medium | Duties the path contract gives to later tasks are in no acceptance criteria | IGW-004, for IGW-005 and IGW-006 | open |
-| SEC-003 | medium | Contract ignores headers that replace the path at the upstream | IGW-004, for IGW-006 | open |
-| SEC-004 | low | `Debug` of `CanonicalPath` prints the path | IGW-004 | open |
-| SEC-005 | low | Lints miss several panic sources and can be switched off locally | IGW-002 | open |
-| SEC-006 | low | Unicode look-alikes of `.` and `/` are accepted and not listed as a gap | IGW-004 | open |
-| SEC-007 | info | Contract is inexact about Pingora, and Pingora errors contain the query | IGW-004, for IGW-006 and IGW-008 | open |
+| SEC-001 | medium | Encoded `?`, `#` and space are accepted, although some upstreams read them as delimiters | IGW-004 | closed at a2599df, rest moved to SEC-010 |
+| SEC-002 | medium | Duties the path contract gives to later tasks are in no acceptance criteria | IGW-004, for IGW-005 and IGW-006 | closed at a2599df, see SEC-008 |
+| SEC-003 | medium | Contract ignores headers that replace the path at the upstream | IGW-004, for IGW-006 | closed at a2599df, see SEC-009 |
+| SEC-004 | low | `Debug` of `CanonicalPath` prints the path | IGW-004 | closed at a2599df |
+| SEC-005 | low | Lints miss several panic sources and can be switched off locally | IGW-002 | closed at a2599df |
+| SEC-006 | low | Unicode look-alikes of `.` and `/` are accepted and not listed as a gap | IGW-004 | closed at a2599df, rest moved to SEC-010 |
+| SEC-007 | info | Contract is inexact about Pingora, and Pingora errors contain the query | IGW-004, for IGW-006 and IGW-008 | closed at a2599df |
+| SEC-008 | medium | Near match misses paths that end in `/`, so a deny on `/` or `/admin/` can be avoided | IGW-004, for IGW-005 and IGW-010 | open |
+| SEC-009 | medium | `SCRIPT_NAME` from the client changes the path at gunicorn and is not in the header list | IGW-004, for IGW-006 | open |
+| SEC-010 | low | Kept risk: whitespace inside a segment, and Unicode conversions beyond rule 27 | IGW-004 | open, owner decides |
 
-## Review of IGW-002 and IGW-004, commit e1fd621, 2026-12-28
+## Second review, commit a2599df, 2026-12-28
+
+No critical or high finding. SEC-008 and SEC-009 are gaps in the contract and backlog; no product code uses them yet. They must be fixed before IGW-005, IGW-006 or IGW-010 is built from the current text.
+
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` **fail** at this commit. The cause is `crates/gateway-core/tests/path_contract.rs`, which still tests the contract before rules 25 to 27 and has an `allow` without a reason. This is not a security finding, but IGW-002 and IGW-004 cannot be done until it is updated.
+
+Tests: `cargo test --release --manifest-path tests/security/Cargo.toml`. With `-- --ignored`, the test for SEC-008 runs and fails until it is fixed. `cargo test --workspace` does not run this crate.
+
+### Closed
+
+- **SEC-001:** `%3F`, `%23` and whitespace at segment edges are rejected. Tested against the second implementation and over real sockets, HTTP/1.1 and HTTP/2.
+- **SEC-002:** every duty named in the finding is now a criterion in IGW-005, IGW-006 or IGW-010.
+- **SEC-003:** the headers named in the finding are in the contract and in IGW-006.
+- **SEC-004:** `Debug` shows only the length.
+- **SEC-005:** the added lints and `forbid` work. Integer overflow and division still pass clippy, but overflow now panics in release instead of wrapping. `split_at_mut`, `copy_from_slice` and an `allow` with a reason also pass, so parsers still need fuzzing and reviewers must read each `allow`. Lint inheritance is a criterion of IGW-003.
+- **SEC-006:** the 52 NFKC characters were recomputed with Unicode 15.1 and match exactly, also for NFKD. All Unicode characters were tested in three positions.
+- **SEC-007:** the table of targets changed by Pingora was reproduced over sockets. The claim about `Authorization` in Pingora errors was not reproduced; IGW-008 has a test for it.
+
+### SEC-008: near match misses paths that end in a slash (medium)
+
+- **Where:** `docs/architecture/path-normalisation.md`, "Near match" and the paragraph after it; `docs/agentic/BACKLOG.md`, IGW-005 and IGW-010.
+- **Exploit:** The text says a deny condition uses the near match, and the character after `P` must be the end, `/` or `.`.
+  - Deny on prefix `/`: for `/orders` the next character is `o`, so the deny does not apply.
+  - Deny or protected exact route on `/admin/`: `/admin` does not start with `/admin/`, so it is not a near match. An upstream that ignores a trailing slash serves the same page.
+  - The IGW-010 property only adds a `/`, never removes one, so it misses the second case.
+  - The text does not say what happens to a condition such as "deny everything except `/public`". Using the near match for the exception would let `/Public` avoid the deny.
+- **Fix:** Remove one trailing `/` from `P` before comparing, and say that a deny applies on an exact, prefix or near match. For exceptions, use the exact or prefix match. Add prefix `/`, exact `/admin/` and removing a slash to IGW-005 and IGW-010.
+- **Test:** `sec_008_near_match_handles_paths_that_end_in_a_slash`, on a model of the contract text because no product code exists.
+
+### SEC-009: `SCRIPT_NAME` changes the path at gunicorn (medium)
+
+- **Where:** `docs/architecture/path-normalisation.md`, "Headers that replace the path or method"; `docs/agentic/BACKLOG.md`, IGW-006.
+- **Exploit:** Send `GET /public/admin` with `SCRIPT_NAME: /public`. Policy sees a path below `/public`; the application gets `/admin`. Reproduced with gunicorn 27.0.1 and default settings, with the client on loopback. It needs the gateway's address in `forwarded_allow_ips`, which is loopback by default and is normally set to the proxy's address. The hyphen form and `PATH_INFO` had no effect.
+- **Fix:** Remove `Script-Name`, `Path-Info` and `Remote-User` at ingress, with `_` equal to `-`. gunicorn documents all three as headers a proxy must not pass on from clients. Better, remove every header with `_` in its name unless configuration allows it. Add `SCRIPT_NAME` to the IGW-006 criterion.
+
+### SEC-010: kept risks (low)
+
+- **Where:** "Not covered" in the contract.
+- **Whitespace inside a segment, `/admin%20x`:** I agree with keeping it. The gateway sends `%20` upstream, never a raw space. An attack needs an upstream that decodes the path, writes it unescaped into a new request line, and a second server that accepts that line. Rejecting it would break ordinary file names. Low, because two faulty servers are needed and the impact is limited to policy rules on that path.
+- **Unicode conversions beyond rule 27:** full-width letters, and legacy character sets that turn characters such as the yen sign into `\`. This needs an upstream that converts after its own checks. Low.
+- **Needed to close:** written acceptance by the owner. Operators with such upstreams should use allow rules instead of deny rules.
+
+## First review, commit e1fd621, 2026-12-28
 
 No critical or high finding. There is no router, policy engine or proxy yet, so none of these can be exploited today. The medium ones become bypasses if IGW-005 or IGW-006 is built without them.
-
-Tests: `cargo test --release --manifest-path tests/security/Cargo.toml`. With `-- --ignored`, the tests for SEC-001, SEC-004 and SEC-006 run and fail until those are fixed. `cargo test --workspace` does not run this crate.
 
 ### SEC-001: encoded delimiters are accepted (medium)
 

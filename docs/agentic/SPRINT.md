@@ -4,5 +4,6 @@
 
 | Task | Status | Waiting on |
 |---|---|---|
-| IGW-002 | IN_PROGRESS | |
-| IGW-004 | IN_PROGRESS | |
+| IGW-002 | REVIEW | Owner: merge |
+| IGW-004 | REVIEW | Owner: merge, and accept or reject SEC-010 |
+| IGW-011 | TODO | IGW-004; needed before IGW-005 and IGW-006 |
