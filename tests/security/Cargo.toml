@@ -1,0 +1,16 @@
+# Independent security tests. Run: cargo test --release --manifest-path tests/security/Cargo.toml
+# Open findings: add `-- --ignored`. Each ignored test fails until its finding is fixed.
+[package]
+name = "gateway-security-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+gateway-core = { path = "../../crates/gateway-core" }
+
+# Its own workspace, so the product lockfile and lints are not affected.
+[workspace]
+
+[lib]
+path = "lib.rs"
