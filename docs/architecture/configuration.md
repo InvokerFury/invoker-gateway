@@ -176,7 +176,7 @@ impl PathPattern { // and matches(), nearly_matches(), each with a &CanonicalPat
 // gateway-config
 pub fn load(path: &Path) -> Result<Snapshot, LoadError>;      // reads the file, then compile
 pub fn compile(source: &[u8]) -> Result<Snapshot, ConfigErrors>; // no I/O, no DNS, no environment
-impl Snapshot { // and listener(), limits(), timeouts()
+impl Snapshot { // and listener(), limits(), timeouts(), has_configured_headers()
     pub fn routes(&self) -> impl Iterator<Item = &Arc<Route>>;   // added by IGW-006, once per host of a route
     pub fn header_action(&self, name: &str) -> HeaderAction;  // Forward, Remove, Reject
     pub fn route(&self, host: &CanonicalHost<'_>, method: &str, path: &CanonicalPath<'_>) -> Lookup<'_>;
@@ -205,7 +205,13 @@ IGW-006 builds the proxy, and IGW-012 to IGW-017 add the rest. Until then `gatew
 
 The snapshot does not record whether a value was written or is the default, so a written default is accepted. The defaults are not enforced either. So every start logs a warning that this build is not safe for untrusted traffic, with a list of what is not enforced yet. Each task removes its own row and check. `compile` accepts all of these settings, because the file is valid. An upstream that no route uses is not in the snapshot and is not checked here.
 
-For this, IGW-006 adds `Snapshot::routes`, `Default` for `Limits` and `Timeouts`, and `Snapshot::has_configured_headers`, which IGW-013 removes again.
+For this, IGW-006 adds to `gateway-config`:
+
+- `Snapshot::routes`, for the checks of upstreams and upgrades. A route with several hosts appears once for each.
+- `Default` for `Limits` and `Timeouts`. Validation takes its defaults from there, so each number exists once.
+- `Snapshot::has_configured_headers() -> bool`, true if any of the three lists has a name. IGW-013 removes it again.
+
+How the proxy uses them is in [proxy.md](proxy.md).
 
 ## Errors
 

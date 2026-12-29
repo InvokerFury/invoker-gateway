@@ -143,23 +143,37 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 ### IGW-006: Proxy skeleton and routing
 
-- **Description:** `gateway-proxy`: one TLS or plaintext listener, routes from the snapshot, HTTP/1.1 upstream. Design needed: `docs/architecture/configuration.md` gives the inputs. This build faces trusted test traffic only until IGW-008, IGW-009 and IGW-012 to IGW-017 are done.
+- **Description:** `gateway-proxy`: one TLS or plaintext listener, routes from the snapshot, HTTP/1.1 upstream. Design: `docs/architecture/proxy.md`. This build faces trusted test traffic only until IGW-008, IGW-009 and IGW-012 to IGW-017 are done.
 - **Priority:** P1
 - **Dependencies:** IGW-005, IGW-007, IGW-011
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - Unmatched routes give 404 and never reach an upstream
-  - HTTP/1.1 without `Host` gives 400
-  - Real sockets with a recording upstream: every rejected path gives 400 and the upstream sees no connection, including `http://h/admin`, `OPTIONS *` and Pingora's changed targets listed in the path contract
-  - `/%61dmin?x=%2e` reaches the upstream as `/admin?x=%2e` for HTTP/1.1 and HTTP/2 clients
-  - No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`, and `uri.path()` is not used for decisions
-  - h2c is off: neither prior knowledge nor `Upgrade: h2c` starts HTTP/2 on a plaintext listener
-  - The gateway does not start with an invalid file, an unreadable key or a certificate that does not fit the key
-  - A known path with another method gives 405 with `Allow`
-  - An invalid host gives 400, and so does HTTP/2 with differing `Host` and `:authority`
-  - Every route uses `H1UpgradePolicy::Deny` until IGW-017
-  - The gateway exits with an error that names the setting and the task, opens no port and contacts no upstream, for each of these alone: a route to an upstream with `tls` and `http1`; one with `tls` and `http2`; `upgrade = true`; each `limits` and `timeouts` field at a value other than its default; one name in each of `headers.reject`, `remove` and `allow` (SEC-021)
-  - A file that writes every limit and timeout at its default starts. Each start logs a warning that the build is not safe for untrusted traffic and lists what is missing: limits, timeouts, the head check (IGW-012), the header rules (IGW-013) and early responses (IGW-015). Each task removes its own entry (SEC-023)
+  - **Start.** Wrong, missing or extra arguments give exit code 2, every other start failure gives 1. SIGTERM and SIGINT each end the process with 0 within 2 seconds, also with a request in flight
+  - The gateway does not start with an invalid file, a missing or unreadable certificate or key, an empty certificate file, a certificate that does not fit the key, or an encrypted key. With an encrypted key it exits within 2 seconds without a prompt, also on a terminal
+  - For each TLS failure the message names the setting and contains neither the path nor the content of the key
+  - If the address is in use or not local, the gateway exits with 1 within 2 seconds
+  - Each of these alone gives exit code 1, an error that names the setting and the task, no open port and no upstream contact: a route to an upstream with `tls` and `http1`; one with `tls` and `http2`; `upgrade = true`; each `limits` and `timeouts` field at a value other than its default; one name in each of `headers.reject`, `remove` and `allow` (SEC-021)
+  - A file with several of these reports all of them
+  - A file that writes every limit and timeout at its default starts. Each start prints the warning with the entries for IGW-008, IGW-012, IGW-013, IGW-015 and IGW-016, then `listening on <address>`. Each task removes its own entry (SEC-023)
+  - **Routing**, with real sockets and a recording upstream. An unknown host, an unknown path and a near match give the same 404 apart from the date. A known path with another method gives 405, and `Allow` lists exactly the methods of the route. `get` counts as another method
+  - These give 400: no `Host` (HTTP/1.1 and 1.0), an empty one, an invalid one, one with a user name, and two `Host` headers (equal or different). Over HTTP/2, differing `Host` and `:authority` give 400
+  - Every example the path contract rejects gives 400 over HTTP/1.1, except the targets in its table "Pingora 0.9.1 changes some HTTP/1 targets", which give the result in that table. `http://h/a` (with equal and different `Host`) and `OPTIONS *` give 400. Over HTTP/2 a rejected path gives 400 or a stream reset
+  - Whenever the answer in the three criteria above is not a success, the upstream sees no connection
+  - `/%61dmin?x=%2e` reaches the upstream as `/admin?x=%2e` for HTTP/1.1 and HTTP/2 clients. `/a?` keeps its `?`
+  - `Host: API.Example.com:8443` selects the route of `api.example.com`, also as `:authority`
+  - In `crates/gateway-proxy/src`, `uri` is used only as `uri.authority()`. No public item names a Pingora type. No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`
+  - **Answers and connections.** Answers made by the gateway's own code have no body, `Content-Length: 0` and `Cache-Control: no-store`. They have no `Server`, and over HTTP/1.1 they have `Connection: close` and the connection closes
+  - After a 404 to a `POST` with a body, a second request sent on that connection gets no answer and never reaches the upstream
+  - After a successful HTTP/1.1 request with `Transfer-Encoding: chunked`, the answer has `Connection: close` and the connection closes. After one with `Content-Length`, the connection can be reused
+  - h2c is off. On a plaintext listener, the HTTP/2 preface gives 400 and closes. `Upgrade: h2c` gives an ordinary HTTP/1.1 answer, and the upstream receives neither `Upgrade` nor `HTTP2-Settings`
+  - Every route uses `H1UpgradePolicy::Deny` until IGW-017. No request reaches the upstream with an `Upgrade` header. If the upstream answers 101, the client gets 502: HTTP/1.1 with and without `Upgrade`, and HTTP/2
+  - Over TLS, ALPN gives `h2` and `http/1.1`. TLS 1.1 is refused. The full certificate chain is sent
+  - **Upstream failure.** A refused connection, a connection closed before the response header, and a broken response each give 502
+  - An upstream that closes in the middle of a body does not give the client a complete response. Test with `Content-Length` and chunked: HTTP/1.1 closes without a valid end, HTTP/2 resets the stream
+  - The upstream receives every request at most once. Test `GET`, `PUT` and `POST` on a reused connection that the upstream closes after reading the request. The client gets 502
+  - **Output and dependencies.** With `RUST_LOG=trace`, send a query, an `Authorization` value, a malformed header, and a request that ends in 502. stdout and stderr then contain only the start messages
+  - `Limits::default()` and `Timeouts::default()` equal the values of a file without those tables. `routes()` returns a route once per host. `has_configured_headers()` is true for a name in any one list and false otherwise
+  - `pingora` is pinned to `=0.9.1`. `gateway-core` and `gateway-config` have no new dependency. `cargo audit` finds no vulnerability
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -195,6 +209,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Readiness fails when no valid snapshot is loaded
   - Health output reveals no versions or upstream addresses
   - After a request with a malformed header, an `Authorization` value and a query, none of these values appears in the logs at any level, including Pingora's own messages and requests answered with 400 (SEC-007)
+  - The logger drops every record that is not the gateway's own. It logs the reason for a 502 and the `NoRoute` kind. It uses a bounded queue and does no blocking write on the request path
+  - The entry for logs in the start warning of IGW-006 is removed
 - **Security impact:** Data leakage
 - **Performance impact:** Logging must not block requests
 - **Test requirements:** Integration tests that search the log output
@@ -215,6 +231,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - A request hidden behind an ambiguous body never produces a second upstream request, whether it arrives in the same write or later
   - `to_h1_raw()` returns the header lines unchanged, and a raw CR in the request target appears as uppercase `%0D`; the suite fails if Pingora changes either
   - The early-response (with both upstream protocols), silent-client, `Connection` and upgrade cases of IGW-012 to IGW-017 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
+  - An upstream 101 to a request without `Upgrade`, requests repeated on a broken connection, and every row of the table "What Pingora does with host and target" in `docs/architecture/proxy.md` are tests
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -281,6 +298,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
   - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
   - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors
+  - The head check runs in front of the `Transfer-Encoding` close that IGW-006 already has
 - **Security impact:** Request smuggling
 - **Performance impact:** Reads the raw head once per request
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -305,6 +323,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The `Host` sent upstream equals the host used for routing
   - `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For` and `Proxy` from the client do not reach the upstream, in any letter case and with `_` for `-` (SEC-018)
   - Names in `headers.reject` give 400, and names in `headers.remove` do not reach the upstream. The start check of IGW-006 for `headers` is removed
+  - `Host` goes upstream in its canonical form, also when the client changes case, adds a port or a trailing dot
 - **Security impact:** Identity spoofing, path override
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -367,6 +386,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - When the total time ends before a response header was sent, the client gets 504. After that, an HTTP/1.1 connection closes without a valid end of the body, and an HTTP/2 stream is reset
   - The total time starts again for each request on a reused connection, and idle time between requests does not count
   - Each `limits` and `timeouts` field has a test with a value other than its default, for HTTP/1.1 and HTTP/2 where it applies. The start check of IGW-006 is removed only for fields with such a test, and stays for `upgrade_idle_ms` (SEC-023)
+  - The time for the TLS handshake with a client has a documented limit; Pingora's own is a fixed 60 seconds
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -387,6 +407,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: a tunnel uses `upgrade_idle_ms` for reads from client and upstream; a WebSocket client that is silent for longer than the normal timeout stays connected
   - A tunnel lives longer than `request_total_ms`; a handshake without an answer ends at it
   - The start check of IGW-006 for `upgrade` and `upgrade_idle_ms` is removed
+  - A 101 reaches the client only when the route allows upgrades and the client asked for one
 - **Security impact:** Hidden requests behind a refused upgrade
 - **Performance impact:** Long-lived connections
 - **Test requirements:** Integration tests with real sockets and a recording upstream
