@@ -27,3 +27,5 @@ Phases and exit criteria are defined in `MASTER_PROMPT.md` section 19. Status is
 | frontend | Management API has a reviewed OpenAPI contract (Phase 7) | Runs against the real API, with no invented data |
 
 Adding one means: write `.claude/agents/<name>.md`, add its paths to `OWNERS` in `guard.py`, extend `test_hooks.py`, and get the owner's approval.
+
+**Kept for the path rewrite task (not in the configuration format yet):** a rewritten path is parsed again as `CanonicalPath`; a rejected result gives 500 and no upstream contact.

@@ -115,7 +115,7 @@ Pingora's parse errors contain the target with its query and, for a malformed he
 Some servers take the path, user or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style servers treat them alike. The rules apply in this order:
 
 1. **Rejected with 400:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`. Removing them would run a different method than the client asked for.
-2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`. The gateway then sets its own forwarding headers, see below.
+2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`, `X-Real-IP`, and `X-Consumer-*`, which is reserved for the gateway's identity headers. The gateway then sets its own forwarding headers, see below.
 3. **Also removed:** every other header whose name has a character besides letters, digits and `-`. This covers `SCRIPT_NAME` at gunicorn and any unknown header of that kind. nginx drops names with `_` by default too.
 
 Configuration can add names to 1 and 2, never remove them. It can allow a single name from 3, such as `api_key`, but not one that equals a name in 1 or 2 or a header the gateway sets itself.

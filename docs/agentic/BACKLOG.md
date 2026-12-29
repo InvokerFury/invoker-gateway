@@ -83,66 +83,73 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 ### IGW-005: Configuration schema and validation
 
-- **Description:** `gateway-config`: versioned file with listeners, routes and static upstreams, compiled into an immutable snapshot.
+- **Description:** `gateway-config`: versioned file with listeners, routes and static upstreams, compiled into an immutable snapshot. Design: `docs/architecture/configuration.md`.
 - **Priority:** P1
 - **Dependencies:** IGW-004, IGW-011
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - Unknown fields, dangling references and conflicting routes are rejected with the location
-  - The same file always gives an identical snapshot
-  - Secrets are references, never values, and `Debug` output contains none
-  - A route path that is not canonical is rejected; the error shows the location and the canonical form, or the rejection reason
-  - With only a prefix route, prefix `/admin` matches `/admin`, `/admin/` and `/admin/x`, but not `/administrator` or `/admin.json`. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/` itself, is rejected
-  - The longest match wins, then exact over prefix, whatever the order in the file
-  - With prefix `/` and exact `/admin`, the lookup returns no route for `/Admin`, `/admin/`, `/admin.json` and `/ADMIN.json/`, and returns `/` for `/administrator`
-  - Two routes on one host whose paths differ only in case or a trailing slash are rejected, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are accepted
-  - With prefix `/` and exact `/admin/`, the lookup returns no route for `/admin`, `/Admin/` and `/admin.json`
+  - **File.** The example in `docs/architecture/configuration.md` loads. Each field has a test for its default, its lowest and highest value, and one step outside each bound
+  - Unknown fields at every level, duplicate keys and tables, wrong types and missing fields are rejected with the right line and column, also with CRLF, a BOM and non-ASCII text before the error
+  - `version = 2` together with an unknown field reports the version. A missing version is rejected
+  - A file with three independent validation errors reports all three, sorted by position
+  - Dangling upstream references, duplicate names and a `tls`/`plaintext` pair that is absent, both set or `false` are rejected
+  - `load` accepts a file of 1 MiB and rejects one byte more without reading the rest. Invalid UTF-8 is an error
+  - In a debug build, called from a thread with a 2 MiB stack, 80 nested inline tables with 79-part dotted keys return an error and do not abort. `compile` does not panic for arbitrary bytes (property test)
+  - `compile` opens no file: a configuration naming certificate files that do not exist compiles
+  - **Secrets.** With `private_key = "hunter2"`, a PEM block as `file`, `max_body_bytes = "hunter2"`, and `hunter2` as the value of an unknown field, on a line with a syntax error and after a duplicate key, neither `Display` nor `Debug` of the error contains the value
+  - `Debug` of the snapshot does not contain the path of the private key
+  - **Upstream addresses.** Every row of the address table is tested with the first and last address of each range and the neighbours outside it. Host names, `127.1:80`, `0177.0.0.1:80`, port 0 and IPv6 zones are rejected
+  - `169.254.169.254` is rejected with `link-local` allowed and accepted with `metadata`. A class that does not fit the address is rejected
+  - `tls` without `server_name`, with an empty one or with an IP address is rejected. `http2` without `tls` is rejected
+  - **Hosts.** `API.Example.com`, `api.example.com.` and `api.example.com:8443` parse to `api.example.com`. In the file each is rejected and the error shows that form
+  - Rejected hosts: empty, `a..b`, `a.b..`, `-a.b`, a label of 64 characters, a name of 254 bytes, `é.com`, `a%41.com`, `u@h`, `h:`, `h:65536`, `h:+80`, `127.1`, `0x7f.1`, `[::1`, `[fe80::1%2]`. `[2001:DB8:0:0::1]:443` gives `[2001:db8::1]`
+  - Parsing the result of `CanonicalHost::parse` again gives the same result, and it never panics (property tests)
+  - A route of one host is never returned for another, also when the path has no match on the requested host
+  - **Paths.** A route path that is not canonical is rejected with the location and the canonical form, or the rejection reason
+  - With only prefix `/admin`, `/admin`, `/admin/` and `/admin/x` match, `/administrator` and `/admin.json` do not. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/`, is rejected
+  - The longest match wins, then exact over prefix. Any order of the routes in the file gives the same lookups
+  - With prefix `/` and exact `/admin`: no route for `/Admin`, `/admin/`, `/admin.json` and `/ADMIN.json/`; `/administrator` gives `/`
+  - With prefix `/` and exact `/admin/`: no route for `/admin`, `/Admin/` and `/admin.json`
   - With prefix `/` and exact `/`, `/orders` selects the prefix route
-  - Routes have an upgrade setting that is off by default
-  - With exact and prefix `/orders`, `/orders` selects the exact route, `/orders/x` the prefix route, and `/orders/` returns no route. With only prefix `/orders`, all three select it
+  - With exact and prefix `/orders`: `/orders` selects exact, `/orders/x` prefix, `/orders/` nothing. With only prefix `/orders`, all three select it
+  - With exact `/a/` and exact `/a.`, `/a.` selects `/a.`
+  - Two routes on one host whose paths differ only in case or a trailing slash are rejected, also exact against prefix, and the error names both lines. An exact and a prefix route with the identical path are accepted, and so are equal paths on different hosts
+  - For random route sets, the lookup equals a separate brute-force version of the contract's definition (property test)
+  - **Methods and upgrades.** A method the route does not list gives `MethodNotAllowed`, also when a wider route lists it. Without `methods`, exactly the seven defaults are accepted. `get`, `CONNECT`, `TRACE` and duplicates are rejected in the file
+  - Two routes with the same path and different methods conflict
+  - `upgrade` is off by default. `upgrade = true` is rejected without `GET` or with an `http2` upstream
+  - **Headers.** `header_action` gives the path contract's result for every name in its lists 1 to 3, in any letter case and with `_` for `-`, and also removes `X-Consumer-ID` and `X-Real-IP`
+  - `allow = ["api_key"]` forwards `api_key` and `API_KEY`; without it, `api_key` is removed. Rejected in `allow`: `X_Forwarded_For`, `SCRIPT_NAME`, `X_HTTP_Method`, `content_length`, `Api-Key`, and any name also in `remove` or `reject`
+  - Configured names in `reject` and `remove` work. `Host`, `Content-Length` and the other structural names are rejected in every list
+  - **Snapshot.** Compiling the same bytes twice, in one process and in two, gives equal snapshots with equal `Debug` output
+  - `cargo tree -e normal`: `gateway-core` shows only itself; `gateway-config` shows only `gateway-core`, `toml`, `serde` and their dependencies. `cargo audit` is clean
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
-- **Test requirements:** Unit tests with valid and invalid files
+- **Test requirements:** Unit and property tests with valid and invalid files
 - **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 
-### IGW-006: Minimal proxy with safe defaults
+### IGW-006: Proxy skeleton and routing
 
-- **Description:** `gateway-proxy`: one listener, routes from the snapshot, static upstream. Spec section 3.1.
+- **Description:** `gateway-proxy`: one TLS or plaintext listener, routes from the snapshot, HTTP/1.1 upstream. Design needed: `docs/architecture/configuration.md` gives the inputs. This build faces trusted test traffic only until IGW-012 to IGW-017 are done.
 - **Priority:** P1
 - **Dependencies:** IGW-005, IGW-007, IGW-011
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
   - Unmatched routes give 404 and never reach an upstream
-  - Client-sent forwarding and identity headers do not reach the upstream
   - HTTP/1.1 without `Host` gives 400
-  - Header, body and time limits come from configuration and are enforced
-  - Upstream certificates are verified, and h2c is off by default
-  - In-flight requests finish on SIGTERM within the configured time
   - Real sockets with a recording upstream: every rejected path gives 400 and the upstream sees no connection, including `http://h/admin`, `OPTIONS *` and Pingora's changed targets listed in the path contract
-  - `/%61dmin?x=%2e` reaches the upstream as `/admin?x=%2e` over HTTP/1.1 and HTTP/2
-  - A rewritten path is parsed again; a rejected result gives 500 and no upstream contact
-  - `X-Original-URL`, `X_Original_URL`, `X-Rewrite-URL`, `X-Forwarded-Uri`, `X-Forwarded-Prefix`, `Forwarded`, `X-Envoy-Original-Path` and `X-Replaced-Path` from the client do not reach the upstream, in any letter case (SEC-003)
-  - `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` give 400, also with `_` for `-`
+  - `/%61dmin?x=%2e` reaches the upstream as `/admin?x=%2e` for HTTP/1.1 and HTTP/2 clients
   - No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`, and `uri.path()` is not used for decisions
-  - `SCRIPT_NAME`, `Script-Name`, `PATH_INFO`, `Path-Info`, `REMOTE_USER`, `Remote-User` and an unknown `X_Test` do not reach the upstream, in any letter case (SEC-009)
-  - `api_key` reaches the upstream only when configuration allows that name. Allowing a name equal to a removed, rejected or gateway-set header, with `_` equal to `-`, fails validation
-  - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR in a header, in the path and in the query, `%0D` in the query without `%0A` after it. `/a?x=%0D%0Ay` is accepted
-  - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
-  - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
-  - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
-  - ADR-0005: when the upstream answers before the request body ends (`Content-Length` body, chunked body, 204, 304, `Content-Length: 0`, `HEAD`), the client gets the whole response, no byte sent afterwards reaches the upstream and the connection closes, within the configured time if the client sends nothing more
-  - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors. A `Content-Length` request whose body was fully read keeps its connection reusable
-  - SEC-014: when the client names a gateway-set identity or forwarding header in `Connection`, the upstream gets the gateway's value or the request gets 400, with HTTP/1.1 and HTTP/2 upstreams
-  - ADR-0005: on a route without upgrades the upstream receives no `Upgrade` header, an ordinary body still arrives, and a 101 from the upstream gives the client 502
-  - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
-  - ADR-0005: the early-response rules hold for HTTP/1.1 and HTTP/2 upstreams when the response ends on its header without `Content-Length`, ends with trailers (with and without `Content-Length`), ends with an empty body part, has all its `Content-Length` bytes but no end of stream yet, sends its last byte alone, ends when the upstream closes, or follows a 100 response; also for `HEAD`
-  - ADR-0005: a WebSocket tunnel still carries data both ways with the response-complete module active, and that module runs after every module that changes the response
-  - ADR-0005: the client read timeout comes from configuration and is set for every request; a client that goes silent after an early response is closed within it. An upgraded connection gets its own, longer timeout, and a WebSocket client that is silent for longer than the normal timeout stays connected
+  - h2c is off: neither prior knowledge nor `Upgrade: h2c` starts HTTP/2 on a plaintext listener
+  - The gateway does not start with an invalid file, an unreadable key or a certificate that does not fit the key
+  - A known path with another method gives 405 with `Allow`
+  - An invalid host gives 400, and so does HTTP/2 with differing `Host` and `:authority`
+  - Every route uses `H1UpgradePolicy::Deny` until IGW-017
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
-- **Test requirements:** Integration tests with real sockets
+- **Test requirements:** Integration tests with real sockets and a recording upstream
 - **Status:** TODO
 - **Evidence:** none
 - **Verified by:** pending
@@ -186,7 +193,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 - **Description:** Raw-socket tests for the behaviour table in the Phase 0 assessment, run against the gateway.
 - **Priority:** P1
-- **Dependencies:** IGW-006
+- **Dependencies:** IGW-017
 - **Assigned agent:** qa
 - **Acceptance criteria:**
   - Every row of the table is a test with the gateway's required behaviour
@@ -194,7 +201,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Every case of ADR-0005 is a test, including HTTP/1.0 with `Transfer-Encoding` and HTTP/2 bodies that do not match `content-length`
   - A request hidden behind an ambiguous body never produces a second upstream request, whether it arrives in the same write or later
   - `to_h1_raw()` returns the header lines unchanged, and a raw CR in the request target appears as uppercase `%0D`; the suite fails if Pingora changes either
-  - The early-response (with both upstream protocols), silent-client, `Connection` and upgrade cases of IGW-006 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
+  - The early-response (with both upstream protocols), silent-client, `Connection` and upgrade cases of IGW-012 to IGW-017 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -248,3 +255,117 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Status:** DONE
 - **Evidence:** Parser at 99d4aef, contract at 19fcac8, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 accepted by the owner on 2026-12-29)
 - **Verified by:** qa and security
+
+### IGW-012: Request head check
+
+- **Description:** ADR-0005: check the raw request head before anything else and close connections that could be out of step.
+- **Priority:** P1
+- **Dependencies:** IGW-006
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR in a header, in the path and in the query, `%0D` in the query without `%0A` after it. `/a?x=%0D%0Ay` is accepted
+  - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
+  - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
+  - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
+  - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors
+- **Security impact:** Request smuggling
+- **Performance impact:** Reads the raw head once per request
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-013: Request header rules
+
+- **Description:** Apply `header_action` at ingress and set the gateway's own forwarding headers.
+- **Priority:** P1
+- **Dependencies:** IGW-012
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Client-sent forwarding and identity headers do not reach the upstream
+  - `X-Original-URL`, `X_Original_URL`, `X-Rewrite-URL`, `X-Forwarded-Uri`, `X-Forwarded-Prefix`, `Forwarded`, `X-Envoy-Original-Path` and `X-Replaced-Path` from the client do not reach the upstream, in any letter case (SEC-003)
+  - `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` give 400, also with `_` for `-`
+  - `SCRIPT_NAME`, `Script-Name`, `PATH_INFO`, `Path-Info`, `REMOTE_USER`, `Remote-User` and an unknown `X_Test` do not reach the upstream, in any letter case (SEC-009)
+  - `api_key` reaches the upstream only when configuration allows that name
+  - `X-Real-IP` and every `X-Consumer-*` header from the client do not reach the upstream, also with `_` for `-`
+  - SEC-014: when the client names a gateway-set header in `Connection`, an HTTP/1.1 upstream gets the gateway's value or the request gets 400
+  - The `Host` sent upstream equals the host used for routing
+- **Security impact:** Identity spoofing, path override
+- **Performance impact:** On the request path
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-014: Upstream TLS and HTTP/2
+
+- **Description:** Verified TLS to upstreams, with HTTP/1.1 or HTTP/2.
+- **Priority:** P1
+- **Dependencies:** IGW-013
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Upstream certificates are verified: a wrong name, an unknown CA and an expired certificate each give 502 and the upstream sees no request
+  - With `ca_file`, a certificate from a system CA is refused
+  - SEC-014 holds for HTTP/2 upstreams
+- **Security impact:** Interception of upstream traffic
+- **Performance impact:** Connection reuse decides the cost of TLS
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-015: Early upstream responses
+
+- **Description:** ADR-0005: an upstream response that arrives before the request body has ended.
+- **Priority:** P1
+- **Dependencies:** IGW-014
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - ADR-0005: when the upstream answers before the request body ends (`Content-Length` body, chunked body, 204, 304, `Content-Length: 0`, `HEAD`), the client gets the whole response, no byte sent afterwards reaches the upstream and the connection closes, within the configured time if the client sends nothing more
+  - ADR-0005: a `Content-Length` request whose body was fully read keeps its connection reusable
+  - ADR-0005: the early-response rules hold for HTTP/1.1 and HTTP/2 upstreams when the response ends on its header without `Content-Length`, ends with trailers (with and without `Content-Length`), ends with an empty body part, has all its `Content-Length` bytes but no end of stream yet, sends its last byte alone, ends when the upstream closes, or follows a 100 response; also for `HEAD`
+  - ADR-0005: the response-complete module runs after every module that changes the response
+  - ADR-0005: a client that goes silent after an early response is closed within the client read timeout
+- **Security impact:** Request smuggling
+- **Performance impact:** Adds a module to every response
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-016: Limits, timeouts and shutdown
+
+- **Description:** Enforce the configured limits and timeouts. Two gaps in Pingora 0.9.1 need a probe first: `set_read_timeout` does nothing for HTTP/2, and the first request head is read with a fixed 60 seconds per read before any filter runs.
+- **Priority:** P1
+- **Dependencies:** IGW-015
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - Header, body and time limits come from configuration and are enforced for HTTP/1.1 and HTTP/2, the body limit also for chunked bodies
+  - In-flight requests finish on SIGTERM within the configured time
+  - ADR-0005: the client read timeout is set for every request
+  - A stalled HTTP/2 upload ends within the client read timeout
+  - A client that sends its request head one byte at a time cannot hold a connection longer than a documented limit
+- **Security impact:** Denial of service
+- **Performance impact:** On the request path
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-017: Upgrades and WebSocket
+
+- **Description:** ADR-0005: upgrades only on routes that allow them.
+- **Priority:** P1
+- **Dependencies:** IGW-016
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - ADR-0005: on a route without upgrades the upstream receives no `Upgrade` header, an ordinary body still arrives, and a 101 from the upstream gives the client 502
+  - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
+  - ADR-0005: a WebSocket tunnel carries data both ways with the response-complete module active
+  - ADR-0005: a tunnel uses `upgrade_idle_ms` for reads from client and upstream; a WebSocket client that is silent for longer than the normal timeout stays connected
+- **Security impact:** Hidden requests behind a refused upgrade
+- **Performance impact:** Long-lived connections
+- **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
