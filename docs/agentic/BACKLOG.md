@@ -95,7 +95,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Prefix `/admin` matches `/admin`, `/admin/` and `/admin/x`, but not `/administrator` or `/admin.json`. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/` itself, is rejected
   - The longest match wins, then exact over prefix, whatever the order in the file
   - With prefix `/` and exact `/admin`, the lookup returns no route for `/Admin`, `/admin/`, `/admin.json` and `/ADMIN.json/`, and returns `/` for `/administrator`
-  - Two routes of the same kind and host that differ only in case or a trailing slash are rejected
+  - Two routes on one host whose paths differ only in case or a trailing slash are rejected, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are accepted
+  - With prefix `/` and exact `/admin/`, the lookup returns no route for `/admin`, `/Admin/` and `/admin.json`
+  - With prefix `/` and exact `/`, `/orders` selects the prefix route
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit tests with valid and invalid files
@@ -122,6 +124,12 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `X-Original-URL`, `X_Original_URL`, `X-Rewrite-URL`, `X-Forwarded-Uri`, `X-Forwarded-Prefix`, `Forwarded`, `X-Envoy-Original-Path` and `X-Replaced-Path` from the client do not reach the upstream, in any letter case (SEC-003)
   - `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` give 400, also with `_` for `-`
   - No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`, and `uri.path()` is not used for decisions
+  - `SCRIPT_NAME`, `Script-Name`, `PATH_INFO`, `Path-Info`, `REMOTE_USER`, `Remote-User` and an unknown `X_Test` do not reach the upstream, in any letter case (SEC-009)
+  - `api_key` reaches the upstream only when configuration allows that name. Allowing a name equal to a removed, rejected or gateway-set header, with `_` equal to `-`, fails validation
+  - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR
+  - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
+  - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
+  - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -142,8 +150,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Request smuggling
 - **Performance impact:** Depends on the option
 - **Test requirements:** Raw-socket probe extended from the spike
-- **Status:** IN_PROGRESS
-- **Evidence:** none
+- **Status:** REVIEW
+- **Evidence:** `docs/architecture/adr/0005-ambiguous-framing.md`; every option run with raw sockets or ruled out from source
 - **Verified by:** pending
 
 ### IGW-008: Structured logs and health endpoints
@@ -156,7 +164,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Authorization, cookies and query values never appear in logs, shown by test
   - Readiness fails when no valid snapshot is loaded
   - Health output reveals no versions or upstream addresses
-  - After a request with a malformed header, an `Authorization` value and a query, none of these values appears in the logs at any level, including Pingora's own messages (SEC-007)
+  - After a request with a malformed header, an `Authorization` value and a query, none of these values appears in the logs at any level, including Pingora's own messages and requests answered with 400 (SEC-007)
 - **Security impact:** Data leakage
 - **Performance impact:** Logging must not block requests
 - **Test requirements:** Integration tests that search the log output
@@ -173,6 +181,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - Every row of the table is a test with the gateway's required behaviour
   - The suite runs in CI and on each Pingora upgrade
+  - Every case of ADR-0005 is a test, including HTTP/1.0 with `Transfer-Encoding` and HTTP/2 bodies that do not match `content-length`
+  - A request hidden behind an ambiguous body never produces a second upstream request, whether it arrives in the same write or later
+  - `to_h1_raw()` still returns the original head bytes; the suite fails if Pingora changes this
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -189,8 +200,12 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - A deny condition on `/admin` also denies `/Admin`, `/admin/` and `/admin.json`, but not `/administrator`. A deny on prefix `/admin` also denies `/Admin/x`
   - An allow condition on `/admin` does not allow any of those variants
-  - Property: for any route table and path, changing ASCII case or adding `/` or `.json` never turns a deny into an allow
+  - Property: for any rules and path, changing ASCII case, adding or removing a trailing `/`, or adding `.json` never turns a deny into an allow, unless an allow or an exception matches the changed path exactly or by prefix
   - The policy engine takes a `CanonicalPath`, not a string
+  - Every exact or prefix match is also a near match
+  - A deny on exact `/admin/` also denies `/admin`, `/Admin` and `/admin.json`. A deny on prefix `/` denies every path
+  - With "deny everything except exact `/public`", `/public` passes; `/Public`, `/public/` and `/public.json` stay denied
+  - "Allow except `/admin`" does not allow `/Admin`, `/admin/` or `/admin.json`
 - **Security impact:** Prevents policy bypass at upstreams that ignore case, a trailing slash or a suffix
 - **Performance impact:** On the request path
 - **Test requirements:** Unit and property tests
@@ -209,7 +224,11 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The contract says how an exception to a deny matches, and `/Public` does not pass an exception for `/public`
   - `Script-Name`, `Path-Info`, `Remote-User` and headers with `_` in their name are covered by the ingress rule
   - The ignored SEC-008 test in `tests/security` passes against the revised contract
-  - No accepted path, after glibc `iconv -t ASCII//TRANSLIT` or NFKC, contains a dot segment, `/`, `\`, `%`, `;`, `?` or `#` that policy did not see; an exhaustive test over all Unicode characters shows it, or each exception is listed for the owner
+  - Every non-ASCII Unicode character is tested inside, first and last in a segment; `parse` rejects exactly the 103 characters of rule 27 as `LookalikeCharacter` when they stand inside a segment
+  - For every accepted character, the output of `iconv -t ASCII//TRANSLIT` in `C.UTF-8` and NFKC contain no `/`, `\`, `%`, `;` or `#`. A `?` appears only where glibc has no conversion
+  - All segments of up to 5 parts, with one part per kind of converter output, are tested. No accepted one becomes `.` or `..` after `iconv`, after NFKC, or after deleting all non-ASCII characters
+  - Every new example row is a unit test
+  - The owner has decided on the `?` that glibc writes for characters it cannot convert
 - **Security impact:** Prevents policy bypass in the router and policy engine
 - **Performance impact:** Small, in the rejection check
 - **Test requirements:** The model in `tests/security`, reviewed by security

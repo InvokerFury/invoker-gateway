@@ -67,12 +67,12 @@ Other baseline crates: axum 0.8.9, tokio 1.55.1, sqlx 0.9.1, opentelemetry 0.33.
 |---|---|---|
 | `/a/../admin`, `/a/%2e%2e/admin`, `//admin%2Fx` | Forwarded unchanged | Normalise or reject before routing and policy |
 | Client-sent `X-Forwarded-For`, `X-Consumer-ID` | Forwarded unchanged | Strip at ingress, then set its own |
-| `Content-Length` with `Transfer-Encoding` | Accepted. `Content-Length` is removed **before the first filter runs**, so filter code cannot see the conflict | Reject. Needs a decision on where, see IGW-007 |
+| `Content-Length` with `Transfer-Encoding` | Accepted. `Content-Length` is removed from the parsed headers before the first filter runs. Corrected on 2026-12-29: the original head is still available through `Session::to_h1_raw()` | Reject, see ADR-0005 |
 | No `Host` on HTTP/1.1 | Accepted and proxied | Reject with 400 |
-| Bare LF line endings | Accepted, sent upstream as CRLF | Decide in IGW-007 |
+| Bare LF line endings | Accepted, sent upstream as CRLF | Reject, see ADR-0005 |
 | 100 KiB header | Accepted. The built-in limit is a constant of about 1 MiB | Enforce our own lower limit |
 | Request shorter than 24 bytes on a listener with h2c on | No answer for at least 8 s | Keep h2c off by default |
-| Duplicate `Content-Length` or `Host`, invalid `Content-Length`, `chunked, identity`, space before colon, folded header | Rejected with 400 | Keep as regression tests |
+| Differing duplicate `Content-Length`, duplicate `Host`, invalid `Content-Length`, `chunked, identity`, space before colon, folded header | Rejected with 400. Corrected on 2026-12-29: identical duplicates of `Content-Length` are accepted | Keep as regression tests, and reject identical duplicates too (ADR-0005) |
 
 ## 5. Dependency review
 
@@ -110,7 +110,7 @@ All missing. The data model waits until Phase 4 has fixed the policy semantics; 
 | Risk | Likelihood | Impact | Response |
 |---|---|---|---|
 | Breaking change or advisory in Pingora | High | High | Exact version pin, wrap it in `gateway-proxy`, conformance suite on each upgrade |
-| Framing conflicts invisible to filters | Certain | High | IGW-007 before any exposure to untrusted traffic |
+| Ambiguous framing accepted by Pingora | Certain | High | ADR-0005 before any exposure to untrusted traffic |
 | Agents approve each other's work | Medium | High | Independent criteria, no shared summaries, owner review |
 | Hook guard bypassed by a script | Medium | Medium | Owner reviews each merge, sandboxing. Branch protection on `main` is available but not yet switched on, so nothing on the server blocks a push |
 | Scope: 12 phases for a small team | High | Medium | One slice at a time, no agent added before its trigger |

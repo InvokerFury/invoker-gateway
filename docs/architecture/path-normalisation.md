@@ -1,6 +1,6 @@
 # Path normalisation contract
 
-Task IGW-004, spec sections 3.2 and 6.1. Date: 2026-12-28, revised the same day after the security review (SEC-001 to SEC-007).
+Tasks IGW-004 and IGW-011, spec sections 3.2 and 6.1. Revised 2026-12-29 for SEC-008, SEC-009 and SEC-011.
 
 The router, the policy engine and the upstream all use the same canonical path. Where two servers could read a path differently, the gateway rejects it. It rewrites only percent-encoding, and only when one result is possible.
 
@@ -63,16 +63,22 @@ Encoded bytes `%80` to `%FF` are read one UTF-8 character at a time, and the fir
 | 24 | Dots that are not a dot segment | `/...`, `/.well-known/x` | unchanged |
 | 25 | Encoded `?` or `#` | `/admin%3Fx`, `/a%3f`, `/admin%23x` | `EncodedDelimiter` |
 | 26 | Segment that starts or ends with whitespace: Unicode `White_Space` or U+FEFF | `/admin%20`, `/%20admin`, `/%20/a`, `/..%20/a`, `/a%C2%A0`, `/%EF%BB%BFa` | `SegmentWhitespace` |
-| 27 | Look-alike of a structural character, see below | `/a/%EF%BC%8E%EF%BC%8E/b`, `/a/%E2%80%A5/b`, `/a%EF%BC%8Fadmin`, `/a%E2%81%84b` | `LookalikeCharacter` |
+| 27 | Look-alike of a structural character, see below | `/a/%EF%BC%8E%EF%BC%8E/b`, `/a/%E2%80%A5/b`, `/a%EF%BC%8Fadmin`, `/a%E2%81%84b`, `/a%E2%A7%B8b`, `/a%C2%BC` | `LookalikeCharacter` |
+| 28 | Segment with at least one dot (`.` or U+00B7) and one non-ASCII character, and no ASCII character other than dots and spaces | `/a/.%E2%80%8B./b`, `/a/.%CC%81./b`, `/a/%C2%B7%C2%B7/b`, `/.%C3%A9`, `/..%C2%A0` | `DotSegment` |
+| 28 | The same characters next to other ASCII, or without a dot | `/col%C2%B7legi`, `/%E6%97%A5.pdf`, `/%E2%9D%A4%EF%B8%8F` | unchanged |
 
 Rule 16 goes further than RFC 3986, which treats these characters as different when encoded. Most applications decode them, so a rule for `/x:cancel` would otherwise be bypassed with `/x%3Acancel`.
 
 Rules 25 and 26 cover upstreams that decode a path and parse it again, or trim names. Whitespace inside a segment stays allowed, because file names use it.
 
-Rule 27 rejects exactly these 55 characters:
+Rules 27 and 28 cover upstreams that convert a path after their own checks, with NFKC or with glibc `iconv -t ASCII//TRANSLIT`.
 
-- Those whose NFKC form contains `.` `/` `\` `%` `;` `?` or `#` (computed with Unicode 15.1): U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+2101, U+2105, U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, U+FF3C, U+1F100.
-- Three slash forms that glibc `iconv` turns into `/` or `\`: U+2044, U+2215, U+2216.
+**Rule 27** rejects these 103 characters, 52 ranges:
+
+- NFKC form contains `.` `/` `\` `%` `;` `?` or `#`: U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+2101, U+2105, U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, U+FF3C, U+1F100.
+- glibc output contains one of these other than `.`: U+00BC to U+00BE, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, U+2189, U+2215, U+2216, U+2571, U+2572, U+27CB, U+27CD, U+29E3, U+29E5, U+29F5, U+29F8, U+29F9, U+33A7, U+33A8, U+33AE, U+33AF, U+33C6, U+33DE, U+33DF, U+1F494, U+1F609, U+1F60F, U+1F615, U+1F61C, U+1F63C.
+
+**Rule 28** needs no list. glibc deletes 971 characters, not only invisible ones: most are combining accents, and some locales delete the Cyrillic letter U+042A. Rejecting default-ignorable or format characters would therefore miss `.` U+0301 `.`, and it would break ZWNJ in Persian, ZWJ in Indic scripts and emoji, and U+FE0F in emoji. A deleted character can only create a dot segment when nothing but dots is left, so the rule checks that. U+00B7 counts as a dot because glibc turns it into one.
 
 ## Guarantees
 
@@ -81,7 +87,8 @@ For every accepted input:
 1. Normalising the result again returns the same result.
 2. The result is ASCII, starts with `/`, and is not longer than the input.
 3. The result and the input percent-decode to the same bytes, and two inputs that decode to the same bytes give the same result.
-4. The decoded result has no dot segment, no empty segment except after a trailing slash, no `\`, `;`, `%`, `?`, `#` or control character, no slash that was encoded, no segment with whitespace at its edges, and no character of rule 27.
+4. The decoded result has no dot segment, no empty segment except after a trailing slash, no `\`, `;`, `%`, `?`, `#` or control character, no slash that was encoded, no segment with whitespace at its edges, no character of rule 27, and no segment of rule 28.
+5. After NFKC, or after glibc `//TRANSLIT` to ASCII, the decoded result has no new dot segment, `/`, `\`, `%`, `;` or `#`. The same holds for `?`, except where glibc writes it for a character it cannot convert, see "Not covered".
 
 ## What the caller does (IGW-006)
 
@@ -103,12 +110,13 @@ Pingora's parse errors contain the target with its query and, for a malformed he
 
 ### Headers that replace the path or method
 
-Some frameworks take the path or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style upstreams treat them alike.
+Some servers take the path, user or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style servers treat them alike. The rules apply in this order:
 
-- **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`. The gateway then sets its own forwarding headers.
-- **Rejected with 400:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`. Removing them would run a different method than the client asked for.
+1. **Rejected with 400:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`. Removing them would run a different method than the client asked for.
+2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`. The gateway then sets its own forwarding headers.
+3. **Also removed:** every other header whose name has a character besides letters, digits and `-`. This covers `SCRIPT_NAME` at gunicorn and any unknown header of that kind. nginx drops names with `_` by default too.
 
-Configuration can add names, not remove them.
+Configuration can add names to 1 and 2, never remove them. It can allow a single name from 3, such as `api_key`, but not one that equals a name in 1 or 2 or a header the gateway sets itself.
 
 ## Matching routes and policies (IGW-005, policy phase)
 
@@ -118,9 +126,21 @@ Route paths in configuration must already be canonical, otherwise validation fai
 - A prefix route `/admin` matches `/admin` and everything below `/admin/`, never `/administrator` or `/admin.json`. Apart from `/`, a prefix must not end in `/`.
 - The longest matching path wins; at equal length, exact wins over prefix.
 
-**Near match.** Some upstreams ignore case, a trailing slash or a suffix, and would serve `/admin` for `/Admin`, `/admin/` or `/admin.json`. A request nearly matches route path `P` if, ignoring ASCII case, it starts with `P` and the next character is the end, `/` or `.`. For an exact route, no further segment may follow. If a request nearly matches a route that would win over the selected one, the answer is 404. An operator who wants `/admin.json` served adds a route for it. Two routes of the same kind and host whose paths differ only in case or a trailing slash are a configuration error.
+**Near match.** Some upstreams ignore case, a trailing slash or a suffix, and would serve `/admin` for `/Admin`, `/admin/` or `/admin.json`. To compare a request with a path `P`, first remove one trailing `/` from `P`, so `/` becomes empty. The request nearly matches if, ignoring ASCII case, it starts with the rest of `P` and the next character is the end, `/` or `.`. For an exact path, no further segment may follow. Every exact or prefix match is also a near match.
 
-A policy condition on the path that **denies** uses the near match. One that **allows** uses the exact or prefix match.
+| `P` | Nearly matches | Does not |
+|---|---|---|
+| exact `/admin` or `/admin/` | `/admin`, `/Admin`, `/admin/`, `/admin.json` | `/administrator`, `/admin/x` |
+| prefix `/admin` | the same, `/Admin/x`, `/admin.json/x` | `/administrator` |
+| prefix `/` | every path | |
+| exact `/` | `/` | `/orders` |
+
+**Routes.** If a request nearly matches a route that would win over the selected one, the answer is 404. An operator who wants `/admin.json` served adds a route for it. Two routes on the same host whose paths differ only in case or a trailing slash are a configuration error, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are allowed.
+
+**Policies.** A path condition uses the near match where matching reduces access, and the exact or prefix match where matching gives access:
+
+- Near match: a deny, an extra requirement such as MFA, and a negated condition in an allow ("allow except `/admin`").
+- Exact or prefix match: an allow, and an exception to a deny. With "deny everything except `/public`", `/Public`, `/public/` and `/public.json` stay denied when the exception is exact.
 
 ## Legitimate traffic this breaks
 
@@ -132,7 +152,9 @@ A policy condition on the path that **denies** uses the near match. One that **a
 | `;` | Matrix parameters, for example in JAX-RS | Low |
 | `%3F`, `%23` | Names or titles used as IDs, such as `C%23` | Medium |
 | Whitespace at the edge of a segment | Untrimmed names | Low |
-| Characters of rule 27, such as `…` and full-width `？` | Titles in paths, mostly Chinese and Japanese | Low for APIs, medium for content sites |
+| Characters of rule 27, such as `…`, `½`, `÷`, full-width `？`, 😉 | Titles in paths, mostly Chinese and Japanese | Low for APIs, medium for content sites |
+| Segments of rule 28, such as `约翰·史密斯`, `東京.大阪` or `.é` | Foreign names in Chinese, names without any ASCII letter or digit but with a dot | Low for APIs, medium for Chinese content sites |
+| Headers with `_` or other unusual characters in the name | Clients that send `api_key` or `access_token` as a header; the upstream then sees no credential | Medium, fixed by allowing the name |
 | 404 for near matches | An upstream that serves `/orders.json` or `/v1.1` through a wider route while `/orders` or `/v1` has its own | Medium, fixed by adding a route |
 | Method override headers | Clients that tunnel `PUT` or `DELETE` through `POST` | Low |
 | `%25` | Names that contain a percent sign | Low |
@@ -148,10 +170,17 @@ There is no per-route exception in this version. If an API needs `%2F`, design a
 These paths are accepted, and policy sees them as different from the plain path:
 
 - Whitespace inside a segment. An upstream that puts the decoded `/admin%20x` into a new request line could serve `/admin`.
-- Unicode equivalence beyond rule 27: `é` as one or two code points, full-width letters (`/%EF%BD%81dmin`), case outside ASCII, invisible characters, and conversions to a legacy character set, for example `·` to `.`.
+- Unicode equivalence beyond rules 27 and 28: `é` as one or two code points or as `e`, full-width letters (`/%EF%BD%81dmin`), case outside ASCII, and deleted characters inside a name (`/adm%E2%80%8Bin`) or as a whole segment (`/%E2%80%8B/admin`, which becomes `//admin`).
+- **Characters a converter replaces with `?`.** glibc does this for about 1.1 million code points, including all Chinese and Japanese characters. An upstream that converts the path to ASCII and then parses it again reads `/admin%E6%97%A5` as `/admin` with an empty query, and `/a/..%E6%97%A5x` as `/a/..`. No list of characters fixes this. Only rejecting all non-ASCII paths would.
+- Converters other than NFKC and glibc, such as Windows best-fit or Python `unidecode`.
 - Windows file name rules, such as trailing dots.
 - Method override through a `_method` form or query field, which Rack reads from the body.
 
 ## How this was checked
 
-The rules, guarantees and near match were run in a throwaway model, not product code (2.2 million accepted paths). Pingora behaviour was run against 0.9.1. Header behaviour was read in the source of Symfony 3.4.0 (`X_ORIGINAL_URL`), Werkzeug (`X-Forwarded-Prefix`) and Rack (`X-HTTP-Method-Override`, `_method`); the other header names are from memory. The RFC site was unreachable, so RFC statements were not re-read.
+- **Rule 27:** computed from the output of glibc 2.39 `iconv -f UTF-8 -t ASCII//TRANSLIT` for every non-ASCII Unicode character in all 352 locales that `localedef` could build, and from NFKC and NFKD with Unicode 15.1. A newer glibc or Unicode version needs a new run.
+- **Rule 28:** 1.1 million segments of up to 5 parts, one part for each kind of converter output, run through a throwaway model. The accepted ones were converted with `iconv` in 7 locales, with NFKC and NFKD, and by deleting all non-ASCII characters. None became a dot segment.
+- **Near match:** the same model, 26,508 pairs of rule and path.
+- **Pingora:** run against 0.9.1.
+- **Headers:** read in the source of Symfony 3.4.0 (`X_ORIGINAL_URL`), Werkzeug (`X-Forwarded-Prefix`), Rack (`X-HTTP-Method-Override`, `_method`), gunicorn (`SCRIPT_NAME`, `PATH_INFO`, `REMOTE_USER`) and nginx (`underscores_in_headers`). The other header names are from memory.
+- **Not checked:** RFC statements, because the RFC site was unreachable.
