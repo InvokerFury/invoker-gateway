@@ -1,0 +1,28 @@
+[package]
+name = "gateway-proxy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "invoker-gateway"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1.95"
+bytes = "1.12.2"
+gateway-config = { path = "../gateway-config" }
+gateway-core = { path = "../gateway-core" }
+parking_lot = "0.12.5"
+# An upgrade needs a new check of what Pingora does with host, target and framing (ADR-0001).
+pingora = { version = "=0.9.1", default-features = false, features = ["proxy", "openssl"] }
+tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+
+[dev-dependencies]
+h2 = "0.4.21"
+http = "1.6.0"
+openssl = "0.10.83"
+
+[lints]
+workspace = true
