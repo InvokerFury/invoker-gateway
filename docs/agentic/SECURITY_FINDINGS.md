@@ -11,10 +11,52 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-005 | low | Lints miss several panic sources and can be switched off locally | IGW-002 | closed at a2599df |
 | SEC-006 | low | Unicode look-alikes of `.` and `/` are accepted and not listed as a gap | IGW-004 | closed at a2599df, rest moved to SEC-010 |
 | SEC-007 | info | Contract is inexact about Pingora, and Pingora errors contain the query | IGW-004, for IGW-006 and IGW-008 | closed at a2599df |
-| SEC-008 | medium | Near match misses paths that end in `/`, so a deny on `/` or `/admin/` can be avoided | IGW-004, for IGW-005 and IGW-010 | open |
-| SEC-009 | medium | `SCRIPT_NAME` from the client changes the path at gunicorn and is not in the header list | IGW-004, for IGW-006 | open |
+| SEC-008 | medium | Near match misses paths that end in `/`, so a deny on `/` or `/admin/` can be avoided | IGW-004, for IGW-005 and IGW-010 | closed at f903efe |
+| SEC-009 | medium | `SCRIPT_NAME` from the client changes the path at gunicorn and is not in the header list | IGW-004, for IGW-006 | closed at f903efe, see SEC-014 |
 | SEC-010 | low | Kept risk: whitespace inside a segment, and Unicode conversions beyond rule 27 | IGW-004 | accepted by the owner on 2026-12-29, except SEC-011 |
-| SEC-011 | medium | glibc `iconv` transliteration still turns accepted paths into `..` or `/`: it drops U+200B, U+2060 and U+FEFF, and maps characters such as U+29F8 to a slash. Found in code review | IGW-011 | open |
+| SEC-011 | medium | glibc `iconv` transliteration still turns accepted paths into `..` or `/`: it drops U+200B, U+2060 and U+FEFF, and maps characters such as U+29F8 to a slash. Found in code review | IGW-011 | closed at f903efe, rest moved to SEC-012 |
+| SEC-012 | low | Kept risk: converters write `?` for characters they cannot convert | IGW-011 | open, owner decides |
+| SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | open |
+| SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | open |
+| SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | open |
+
+## Third review, IGW-011 and ADR-0005, commit f903efe, 2026-12-29
+
+No critical or high finding. SEC-013 to SEC-015 concern a design; no proxy code exists yet.
+
+`cargo test --workspace` **fails** at this commit: 5 tests in `crates/gateway-core/tests/path_contract.rs` do not know rule 28 or the longer list of rule 27. The file belongs to qa. IGW-011 cannot be done until it is updated.
+
+### Closed
+
+- **SEC-008:** the near match now removes one trailing `/`, covers every exact and prefix match, and defines exceptions. IGW-005 and IGW-010 test this. The model in `tests/security` passes.
+- **SEC-009:** `Script-Name`, `Path-Info`, `Remote-User` and all names with unusual characters are removed, and IGW-006 tests them.
+- **SEC-011:** the parser rejects exactly the 103 characters of rule 27, and rule 28 rejects segments that could shrink to dots. Checked against glibc 2.39 for every non-ASCII character in 341 locales and against NFKC: no other character gives a structural character or only dots.
+
+### SEC-012: `?` from failed conversions (low)
+
+- **Where:** "Not covered" in `docs/architecture/path-normalisation.md`.
+- **Problem:** an upstream that converts a path to ASCII and then parses it again can read a shorter path than policy did. Other converters that replace unknown characters with `?` do the same, not only glibc.
+- **Assessment:** I agree with keeping it. It needs both a lossy conversion and a second parse, and only rejecting all non-ASCII paths would prevent it. Operators with such an upstream should use allow rules. An optional ASCII-only setting per route would be a good later addition.
+- **Contract gap:** guarantee 5 covers glibc conversion to ASCII only. Some other target character sets turn a currency sign into `\`. The owner accepted that under SEC-010, but "Not covered" no longer says it.
+- **Needed to close:** written acceptance by the owner, and that sentence in the contract.
+
+### SEC-013: closing after the response is not enough (medium)
+
+- **Where:** `docs/architecture/adr/0005-ambiguous-framing.md`, connection rules; IGW-006 and IGW-009.
+- **Problem:** if the upstream answers before the request body is complete, Pingora keeps reading the client connection and forwards what arrives as body. The connection does not close when the response is sent, as the ADR says. The response does carry `Connection: close`, so a proxy in front that obeys it is safe. That is the only protection in this case.
+- **Fix:** when the response is complete, stop reading the request body and close the connection. A flag set at the end of the response and checked in `request_body_filter` did this in a probe. Test it with an upstream that answers early, and test that `Connection: close` is in every response to a request with `Transfer-Encoding`.
+
+### SEC-014: `Connection` can remove gateway headers (medium)
+
+- **Where:** `docs/agentic/BACKLOG.md`, IGW-006; "Headers that replace the path or method" in the path contract.
+- **Problem:** Pingora removes every header that the client names in `Connection`. In a probe this removed a header the gateway had set in `request_filter`. A header set in `upstream_request_filter` stayed. A client could remove its own identity or forwarding header, and an upstream that treats a missing header as internal traffic would trust the request.
+- **Fix:** set identity and forwarding headers only in `upstream_request_filter`, and add an IGW-006 test in which the client names each of them in `Connection`.
+
+### SEC-015: `Upgrade` with a body (low)
+
+- **Where:** ADR-0005, "Left out".
+- **Problem:** after a 101 response the connection is a tunnel, and nothing in it is checked by policy. The rule to close after `Transfer-Encoding` does not apply to it. Pingora forwards only `websocket` upgrades.
+- **Fix:** answer 400 to an upgrade request that has `Transfer-Encoding` or a `Content-Length` other than 0, and allow upgrades only on routes that enable them.
 
 ## Second review, commit a2599df, 2026-12-28
 
@@ -22,7 +64,7 @@ No critical or high finding. SEC-008 and SEC-009 are gaps in the contract and ba
 
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` **fail** at this commit. The cause is `crates/gateway-core/tests/path_contract.rs`, which still tests the contract before rules 25 to 27 and has an `allow` without a reason. This is not a security finding, but IGW-002 and IGW-004 cannot be done until it is updated.
 
-Tests: `cargo test --release --manifest-path tests/security/Cargo.toml`. With `-- --ignored`, the test for SEC-008 runs and fails until it is fixed. `cargo test --workspace` does not run this crate.
+Tests: `cargo test --release --manifest-path tests/security/Cargo.toml`. `cargo test --workspace` does not run this crate.
 
 ### Closed
 

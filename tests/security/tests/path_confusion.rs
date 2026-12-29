@@ -25,15 +25,71 @@ fn decode(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Rule 27. All but the last three were recomputed with NFKC and NFKD (Unicode 15.1).
+/// Rule 27, written from the contract as ranges.
 fn lookalike(c: char) -> bool {
-    const LIST: &[u32] = &[
-        0x37E, 0x2024, 0x2025, 0x2026, 0x2047, 0x2048, 0x2049, 0x2100, 0x2101, 0x2105, 0x2106,
-        0x33C2, 0x33C7, 0x33D8, 0xFE14, 0xFE16, 0xFE19, 0xFE30, 0xFE52, 0xFE54, 0xFE56, 0xFE5F,
-        0xFE68, 0xFE6A, 0xFF03, 0xFF05, 0xFF0E, 0xFF0F, 0xFF1B, 0xFF1F, 0xFF3C, 0x1F100, 0x2044,
-        0x2215, 0x2216,
+    const RANGES: &[(u32, u32)] = &[
+        (0xBC, 0xBE),
+        (0xF7, 0xF7),
+        (0x374, 0x375),
+        (0x37E, 0x37E),
+        (0x387, 0x387),
+        (0x1364, 0x1364),
+        (0x1367, 0x1367),
+        (0x2024, 0x2026),
+        (0x2044, 0x2044),
+        (0x2047, 0x2049),
+        (0x2100, 0x2101),
+        (0x2105, 0x2106),
+        (0x2150, 0x215F),
+        (0x2189, 0x2189),
+        (0x2215, 0x2216),
+        (0x2488, 0x249B),
+        (0x2571, 0x2572),
+        (0x27CB, 0x27CB),
+        (0x27CD, 0x27CD),
+        (0x29E3, 0x29E3),
+        (0x29E5, 0x29E5),
+        (0x29F5, 0x29F5),
+        (0x29F8, 0x29F9),
+        (0x33A7, 0x33A8),
+        (0x33AE, 0x33AF),
+        (0x33C2, 0x33C2),
+        (0x33C6, 0x33C7),
+        (0x33D8, 0x33D8),
+        (0x33DE, 0x33DF),
+        (0xFE14, 0xFE14),
+        (0xFE16, 0xFE16),
+        (0xFE19, 0xFE19),
+        (0xFE30, 0xFE30),
+        (0xFE52, 0xFE52),
+        (0xFE54, 0xFE54),
+        (0xFE56, 0xFE56),
+        (0xFE5F, 0xFE5F),
+        (0xFE68, 0xFE68),
+        (0xFE6A, 0xFE6A),
+        (0xFF03, 0xFF03),
+        (0xFF05, 0xFF05),
+        (0xFF0E, 0xFF0F),
+        (0xFF1B, 0xFF1B),
+        (0xFF1F, 0xFF1F),
+        (0xFF3C, 0xFF3C),
+        (0x1F100, 0x1F100),
+        (0x1F494, 0x1F494),
+        (0x1F609, 0x1F609),
+        (0x1F60F, 0x1F60F),
+        (0x1F615, 0x1F615),
+        (0x1F61C, 0x1F61C),
+        (0x1F63C, 0x1F63C),
     ];
-    LIST.contains(&(c as u32)) || (0x2488..=0x249B).contains(&(c as u32))
+    debug_assert_eq!(RANGES.iter().map(|(a, b)| b - a + 1).sum::<u32>(), 103);
+    RANGES.iter().any(|&(a, b)| (a..=b).contains(&(c as u32)))
+}
+
+/// Rule 28: a converter that deletes characters could leave only dots.
+fn only_dots_could_remain(text: &str) -> bool {
+    !text.is_ascii()
+        && text.contains(['.', '\u{B7}'])
+        && text.chars().all(|c| !c.is_ascii() || c == '.' || c == ' ')
 }
 
 /// Second implementation of the contract: whole segments and sets instead of a state machine.
@@ -54,6 +110,7 @@ fn oracle(input: &[u8]) -> Option<String> {
             || text == "."
             || text == ".."
             || text.contains(|c: char| c.is_control() || "/\\%;?#".contains(c) || lookalike(c))
+            || only_dots_could_remain(text)
             || text.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}') != text
         {
             return None;
@@ -222,11 +279,15 @@ fn matches_oracle_for_every_character() {
         check(format!("/a{hex}b").as_bytes());
         check(format!("/{hex}b/c").as_bytes());
         check(format!("/a{hex}").as_bytes());
+        check(format!("/{hex}").as_bytes());
+        check(format!("/.{hex}./b").as_bytes());
+        check(format!("/{hex}%20..").as_bytes());
     }
 }
 
 /// "Near match" as the contract words it, for an exact or a prefix path.
 fn near_match(path: &str, request: &str, exact: bool) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
     let Some(head) = request.get(..path.len()) else {
         return false;
     };
@@ -238,24 +299,67 @@ fn near_match(path: &str, request: &str, exact: bool) -> bool {
     head.eq_ignore_ascii_case(path) && boundary && !(exact && below)
 }
 
-#[test]
-fn near_match_covers_the_documented_variants() {
-    for request in ["/admin", "/Admin", "/admin/", "/admin.json", "/ADMIN.json/"] {
-        assert!(near_match("/admin", request, true), "{request}");
-    }
-    assert!(near_match("/admin", "/Admin/x", false));
-    assert!(!near_match("/admin", "/administrator", false));
+fn plain_match(path: &str, request: &str, exact: bool) -> bool {
+    let below = request
+        .strip_prefix(path)
+        .is_some_and(|rest| rest.starts_with('/'));
+    request == path || !exact && (path == "/" || below)
 }
 
-/// A deny that uses only the near match misses these requests.
+/// SEC-008. A model of the contract, because no router or policy engine exists yet.
 #[test]
-#[ignore = "SEC-008 is open: change near_match with the contract"]
-fn sec_008_near_match_handles_paths_that_end_in_a_slash() {
-    assert!(near_match("/", "/orders", false), "deny on prefix /");
+fn sec_008_near_match_covers_every_match_and_variant() {
+    let requests = [
+        "/",
+        "/admin",
+        "/Admin",
+        "/admin/",
+        "/admin.json",
+        "/ADMIN.json/",
+        "/admin/x",
+        "/Admin/x",
+        "/administrator",
+        "/orders",
+        "/a",
+        "/a/b",
+    ];
+    for path in ["/", "/admin", "/admin/", "/a", "/a/b"] {
+        for exact in [true, false] {
+            if !exact && path.len() > 1 && path.ends_with('/') {
+                continue; // not a valid prefix
+            }
+            for request in requests {
+                if plain_match(path, request, exact) {
+                    assert!(near_match(path, request, exact), "{path} {request}");
+                }
+            }
+        }
+    }
+    for path in ["/admin", "/admin/"] {
+        for request in ["/admin", "/Admin", "/admin/", "/admin.json", "/ADMIN.json/"] {
+            assert!(near_match(path, request, true), "{path} {request}");
+        }
+        assert!(!near_match(path, "/administrator", true));
+        assert!(!near_match(path, "/admin/x", true));
+    }
     assert!(
-        near_match("/admin/", "/admin", true),
-        "deny on exact /admin/"
+        requests
+            .iter()
+            .all(|request| near_match("/", request, false))
     );
+    assert!(!near_match("/", "/orders", true));
+}
+
+#[test]
+fn sec_011_converted_paths_have_no_hidden_dots_or_slashes() {
+    let inputs = [
+        "/a/.%E2%80%8B./b",
+        "/a/%EF%BB%BF../b",
+        "/a/.%E2%81%A0./b",
+        "/a/%C2%B7%C2%B7/b",
+        "/a%E2%A7%B8b",
+    ];
+    assert_eq!(accepted(&inputs), [""; 0]);
 }
 
 fn accepted(inputs: &[&str]) -> Vec<String> {

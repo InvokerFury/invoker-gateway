@@ -1,6 +1,11 @@
-//! QA checks for IGW-004, written from `docs/architecture/path-normalisation.md`,
+//! QA checks for IGW-004 and IGW-011, written from `docs/architecture/path-normalisation.md`,
 //! not from the implementation. `oracle` lists every fault with the position
 //! where the contract says it is noticed and takes the earliest one.
+//!
+//! The converter tests need glibc `iconv`, `localedef` with the locale sources, and `python3`, so
+//! they are ignored by default. To run them:
+//!
+//!     cargo test --release -p gateway-core --test path_contract -- --ignored
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,7 +15,11 @@
     reason = "test code: a panic is a failed test"
 )]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 use gateway_core::PathRejection::{self, *};
 use gateway_core::{CanonicalPath, MAX_PATH_LEN, split_target};
@@ -53,19 +62,42 @@ fn is_space(c: char) -> bool {
     )
 }
 
-/// Rule 27. The first 52 were recomputed from the NFKC forms in Unicode 15.1.
-const LOOKALIKES: &str = "\u{37E}\u{2024}\u{2025}\u{2026}\u{2047}\u{2048}\u{2049}\u{2100}\
-    \u{2101}\u{2105}\u{2106}\u{2488}\u{2489}\u{248A}\u{248B}\u{248C}\u{248D}\u{248E}\u{248F}\
-    \u{2490}\u{2491}\u{2492}\u{2493}\u{2494}\u{2495}\u{2496}\u{2497}\u{2498}\u{2499}\u{249A}\
-    \u{249B}\u{33C2}\u{33C7}\u{33D8}\u{FE14}\u{FE16}\u{FE19}\u{FE30}\u{FE52}\u{FE54}\u{FE56}\
-    \u{FE5F}\u{FE68}\u{FE6A}\u{FF03}\u{FF05}\u{FF0E}\u{FF0F}\u{FF1B}\u{FF1F}\u{FF3C}\u{1F100}\
-    \u{2044}\u{2215}\u{2216}";
+/// Rule 27, read from the contract itself: `U+XXXX` and `U+XXXX to U+YYYY`.
+static LOOKALIKES: LazyLock<BTreeSet<char>> = LazyLock::new(|| {
+    let contract = include_str!("../../../docs/architecture/path-normalisation.md");
+    let (_, rule) = contract.split_once("**Rule 27** rejects").unwrap();
+    let (rule, _) = rule.split_once("**Rule 28** needs").unwrap();
+    let code = |text: &str| {
+        let digits = text.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+        u32::from_str_radix(&text[..text.len() - digits.len()], 16).unwrap()
+    };
+    let mut set = BTreeSet::new();
+    let mut before = "";
+    let mut last = 0;
+    for part in rule.split("U+").skip(1) {
+        let this = code(part);
+        let first = if before.ends_with(" to ") { last } else { this };
+        set.extend((first..=this).map(|c| char::from_u32(c).unwrap()));
+        (before, last) = (part, this);
+    }
+    set
+});
+
+fn is_lookalike(c: char) -> bool {
+    LOOKALIKES.contains(&c)
+}
+
+/// Rule 28, in the words of the contract.
+fn is_disguised_dots(segment: &str) -> bool {
+    let mut ascii = segment.chars().filter(char::is_ascii);
+    segment.contains(['.', '\u{B7}']) && !segment.is_ascii() && ascii.all(|c| ". ".contains(c))
+}
 
 /// Why an encoded non-ASCII character is refused wherever it stands.
 fn character_fault(c: char) -> Option<PathRejection> {
     match c {
         '\u{80}'..='\u{9f}' => Some(ControlCharacter),
-        _ if LOOKALIKES.contains(c) => Some(LookalikeCharacter),
+        _ if is_lookalike(c) => Some(LookalikeCharacter),
         _ => None,
     }
 }
@@ -76,6 +108,7 @@ fn segment_fault(segment: &[u8], is_last: bool) -> Option<PathRejection> {
     match &*text {
         "" if !is_last => Some(EmptySegment),
         "." | ".." => Some(DotSegment),
+        t if is_disguised_dots(t) => Some(DotSegment),
         t if t.starts_with(is_space) || t.ends_with(is_space) => Some(SegmentWhitespace),
         _ => None,
     }
@@ -205,7 +238,7 @@ fn check(input: &[u8]) {
     assert!(
         !text
             .chars()
-            .any(|c| c.is_control() || "\\;%?#".contains(c) || LOOKALIKES.contains(c)),
+            .any(|c| c.is_control() || "\\;%?#".contains(c) || is_lookalike(c)),
         "G4 {shown:?}"
     );
     let segments: Vec<&str> = text[1..].split('/').collect();
@@ -217,6 +250,10 @@ fn check(input: &[u8]) {
     assert!(
         segments.iter().all(|s| s.trim_matches(is_space) == *s),
         "G4 whitespace {shown:?}"
+    );
+    assert!(
+        !segments.iter().any(|s| is_disguised_dots(s)),
+        "G4 rule 28 {shown:?}"
     );
 }
 
@@ -278,7 +315,19 @@ fn rule_table() {
         (b"/a/%E2%80%A5/b", LookalikeCharacter),
         (b"/a%EF%BC%8Fadmin", LookalikeCharacter),
         (b"/a%E2%81%84b", LookalikeCharacter),
+        (b"/a%E2%A7%B8b", LookalikeCharacter),
+        (b"/a%C2%BC", LookalikeCharacter),
+        (b"/a/.%E2%80%8B./b", DotSegment),
+        (b"/a/.%CC%81./b", DotSegment),
+        (b"/a/%C2%B7%C2%B7/b", DotSegment),
+        (b"/.%C3%A9", DotSegment),
+        (b"/..%C2%A0", DotSegment),
         // Order of checks
+        (b"/%20.%C3%A9%20/%zz", DotSegment),
+        (b"/.%C3%A9%2F", EncodedSlash),
+        (b"/.%C2%BC", LookalikeCharacter),
+        (b"/.%20", SegmentWhitespace),
+        (b"/%EF%BB%BF", SegmentWhitespace),
         (b"/%C2%80%80", ControlCharacter),
         (b"/%C2%85%FF", ControlCharacter),
         (b"/%FF%C2%85", InvalidUtf8),
@@ -314,6 +363,11 @@ fn rule_table() {
         ("/%c3%a9", "/%C3%A9"),
         ("/...", "/..."),
         ("/.well-known/x", "/.well-known/x"),
+        ("/col%C2%B7legi", "/col%C2%B7legi"),
+        ("/%E6%97%A5.pdf", "/%E6%97%A5.pdf"),
+        ("/%E2%9D%A4%EF%B8%8F", "/%E2%9D%A4%EF%B8%8F"),
+        ("/.%20.", "/.%20."),
+        ("/%e6%97%a5%20%e6%97%a5", "/%E6%97%A5%20%E6%97%A5"),
     ];
     for (input, want) in accepted {
         assert_eq!(parse(input.as_bytes()).as_deref(), Ok(want), "{input}");
@@ -375,6 +429,8 @@ fn exhaustive_short_fragment_sequences() {
         b"%EF%BC%8E",
         b"%EF",
         b"%BC",
+        b"%C2%B7",
+        b"%CC%81",
     ];
     fn go(buf: &mut Vec<u8>, depth: usize) {
         check(buf);
@@ -401,29 +457,214 @@ fn all_byte_pairs_raw_and_encoded() {
     }
 }
 
-/// Every non-ASCII character inside a segment, and at its start and end.
+fn encode(text: &str) -> String {
+    text.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
+/// Every non-ASCII character inside, first, last and alone in a segment, and next to dots.
 #[test]
 fn every_unicode_scalar_encoded() {
-    assert_eq!(LOOKALIKES.chars().count(), 55);
+    assert_eq!(LOOKALIKES.len(), 103);
+    let mut inside = BTreeSet::new();
     for c in '\u{80}'..=char::MAX {
-        let mut encoded = String::new();
-        for b in c.encode_utf8(&mut [0; 4]).bytes() {
-            write!(encoded, "%{b:02X}").unwrap();
-        }
+        let encoded = encode(c.encode_utf8(&mut [0; 4]));
         let anywhere = character_fault(c);
         let at_edge = anywhere.or(is_space(c).then_some(SegmentWhitespace));
+        let alone = if c == '\u{B7}' {
+            Some(DotSegment)
+        } else {
+            at_edge
+        };
+        let with_dots = anywhere.or(Some(DotSegment));
         for (path, fault) in [
             (format!("/a{encoded}b"), anywhere),
             (format!("/{encoded}b"), at_edge),
             (format!("/a{encoded}"), at_edge),
             (format!("/a{encoded}/b"), at_edge),
+            (format!("/{encoded}"), alone),
+            (format!("/.{encoded}./b"), with_dots),
+            (format!("/a/..{encoded}"), with_dots),
+            (format!("/a.{encoded}.b"), anywhere),
         ] {
             let want = fault.map_or(Ok(path.as_str()), Err);
             assert_eq!(
                 parse(path.as_bytes()).as_deref(),
                 want.as_ref().copied(),
-                "{c:?}"
+                "{path} {c:?}"
             );
+        }
+        if parse(format!("/a{encoded}b").as_bytes()) == Err(LookalikeCharacter) {
+            inside.insert(c);
+        }
+    }
+    assert_eq!(inside, *LOOKALIKES);
+}
+
+/// One part for each kind of converter output, see `kind`, and some more: a letter, a letter with
+/// an accent, a zero-width space, U+042A (deleted in some locales) and an ideographic space.
+const PARTS: [&str; 18] = [
+    ".", " ", "a", "\u{A0}", "\u{3000}", "\u{2007}", "\u{1680}", "\u{FEFF}", "\u{300}", "\u{200B}",
+    "\u{42A}", "\u{B7}", "é", "日", "\u{A8}", "\u{20A4}", "\u{FF41}", "\u{2025}",
+];
+
+/// All segments of one to five parts that `parse` accepts, as decoded text.
+fn accepted_segments() -> Vec<String> {
+    let encoded = PARTS.map(encode);
+    let mut accepted = Vec::new();
+    for length in 1..=5u32 {
+        for mut n in 0..PARTS.len().pow(length) {
+            let (mut path, mut text) = (String::from("/x/"), String::new());
+            for _ in 0..length {
+                path.push_str(&encoded[n % PARTS.len()]);
+                text.push_str(PARTS[n % PARTS.len()]);
+                n /= PARTS.len();
+            }
+            path.push_str("/y");
+            let got = CanonicalPath::parse(path.as_bytes()).map(|_| ()).err();
+            let lookalike = text.contains('\u{2025}').then_some(LookalikeCharacter);
+            let want = lookalike.or_else(|| segment_fault(text.as_bytes(), false));
+            assert_eq!(got, want, "{text:?}");
+            if got.is_none() {
+                accepted.push(text);
+            }
+        }
+    }
+    accepted
+}
+
+/// A converted segment that a server would resolve, also after trimming.
+fn is_dots(converted: &str) -> bool {
+    matches!(converted.trim_matches(' '), "." | "..")
+}
+
+#[test]
+fn deleting_non_ascii_never_leaves_a_dot_segment() {
+    let accepted = accepted_segments();
+    assert!(accepted.len() > 100_000);
+    for text in accepted {
+        let deleted: String = text.chars().filter(char::is_ascii).collect();
+        let glibc = text.replace('\u{B7}', ".");
+        let glibc: String = glibc.chars().filter(char::is_ascii).collect();
+        // `. .` is plain ASCII and stays as it is in every converter.
+        assert!(!is_dots(&deleted) && !is_dots(&glibc), "{text:?}");
+    }
+}
+
+/// Feeds `items` to a program and returns its output for each. U+001E separates them: every
+/// converter here keeps it.
+fn convert<S: AsRef<str>>(items: &[S], command: &mut Command) -> Vec<String> {
+    let input = items.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let input = input.join("\u{1E}").into_bytes();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(&input).unwrap());
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let converted: Vec<String> = text.split('\u{1E}').map(str::to_owned).collect();
+    assert_eq!(converted.len(), items.len());
+    converted
+}
+
+fn iconv(locale: &str) -> Command {
+    let mut command = Command::new("iconv");
+    command.args(["-f", "UTF-8", "-t", "ASCII//TRANSLIT"]);
+    command.env("LC_ALL", locale);
+    command
+}
+
+fn nfkc() -> Command {
+    let script = "import sys, unicodedata as u
+text = sys.stdin.buffer.read().decode()
+sys.stdout.buffer.write(u.normalize('NFKC', text).encode())";
+    let mut command = Command::new("python3");
+    command.args(["-I", "-c", script]);
+    command
+}
+
+/// Every non-ASCII character that `parse` accepts inside a segment.
+fn accepted_characters() -> Vec<String> {
+    ('\u{80}'..=char::MAX)
+        .map(String::from)
+        .filter(|c| CanonicalPath::parse(format!("/a{}b", encode(c)).as_bytes()).is_ok())
+        .collect()
+}
+
+/// What matters about one converted character when a segment could become only dots.
+fn kind(converted: &str) -> &str {
+    match converted {
+        "" | "." | "?" => converted,
+        text if text.trim_matches(' ').is_empty() => " ",
+        text if text.chars().all(|c| ". ".contains(c)) => panic!("new kind {text:?}"),
+        _ => "text",
+    }
+}
+
+#[test]
+#[ignore = "needs iconv and python3"]
+fn converters_write_no_structural_character() {
+    let characters = accepted_characters();
+    assert_eq!(characters.len(), 0x11_0000 - 0x800 - 0xA0 - 103);
+    let glibc = convert(&characters, &mut iconv("C.UTF-8"));
+    let compatible = convert(&characters, &mut nfkc());
+    let mut kinds = BTreeSet::new();
+    let mut parts = BTreeSet::new();
+    for ((c, glibc), nfkc) in characters.iter().zip(&glibc).zip(&compatible) {
+        assert!(
+            !glibc.contains(['/', '\\', '%', ';', '#']),
+            "{c:?} {glibc:?}"
+        );
+        assert!(
+            !nfkc.contains(['/', '\\', '%', ';', '#', '?', '.']),
+            "{c:?} {nfkc:?}"
+        );
+        assert!(!glibc.contains('?') || glibc == "?", "{c:?} {glibc:?}");
+        let kind = (kind(glibc), kind(nfkc), c.chars().all(is_space));
+        kinds.insert(kind);
+        if PARTS.contains(&c.as_str()) {
+            parts.insert(kind);
+        }
+    }
+    assert_eq!(kinds, parts, "PARTS has a character of every kind");
+}
+
+/// Compiles the `C` locale with `~` instead of `?` for characters without a conversion. What still
+/// becomes `?` has an explicit conversion to it.
+#[test]
+#[ignore = "IGW-011: glibc converts U+00BF to `?`; needs iconv, localedef and locale sources"]
+fn question_mark_only_without_a_conversion() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("qa-locale");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = std::fs::read_to_string("/usr/share/i18n/locales/C").unwrap();
+    let marked = source.replace("default_missing <U003F>", "default_missing <U007E>");
+    assert_ne!(source, marked);
+    std::fs::write(dir.join("source"), marked).unwrap();
+    let mut localedef = Command::new("localedef");
+    localedef.args(["-c", "--no-archive", "-f", "UTF-8", "-i"]);
+    localedef.arg(dir.join("source")).arg(dir.join("qa.UTF-8"));
+    localedef.output().unwrap(); // warnings give a non-zero status
+
+    let characters = accepted_characters();
+    let output = convert(&characters, iconv("qa.UTF-8").env("LOCPATH", &dir));
+    assert!(output.iter().filter(|text| *text == "~").count() > 1_000_000);
+    let explicit = characters.iter().zip(&output);
+    let explicit: Vec<_> = explicit.filter(|(_, text)| text.contains('?')).collect();
+    assert!(explicit.is_empty(), "{explicit:?}");
+}
+
+#[test]
+#[ignore = "needs iconv and python3"]
+fn converted_segments_are_never_dot_segments() {
+    let accepted = accepted_segments();
+    println!("{} accepted segments", accepted.len());
+    for command in [&mut iconv("C.UTF-8"), &mut nfkc()] {
+        for (text, converted) in accepted.iter().zip(convert(&accepted, command)) {
+            assert!(!is_dots(&converted), "{text:?} became {converted:?}");
         }
     }
 }
@@ -542,8 +783,8 @@ fn fragment() -> impl Strategy<Value = Vec<u8>> {
         4 => "[a-zA-Z0-9~_:@!-]{1,4}".prop_map(String::into_bytes),
         4 => prop_oneof![
             4 => any::<char>(),
-            1 => prop::sample::select(LOOKALIKES.chars().collect::<Vec<_>>()),
-            1 => prop::sample::select(vec![' ', '\u{A0}', '\u{2003}', '\u{3000}', '\u{FEFF}']),
+            1 => prop::sample::select(LOOKALIKES.iter().copied().collect::<Vec<_>>()),
+            1 => prop::sample::select(vec![' ', '\u{A0}', '\u{2003}', '\u{3000}', '\u{FEFF}', '\u{B7}', '\u{301}']),
         ].prop_map(|c| {
             c.to_string().bytes().map(|b| format!("%{b:02x}")).collect::<String>().into_bytes()
         }),
@@ -566,7 +807,7 @@ proptest! {
     /// and no spelling that only varies legal escapes is refused.
     #[test]
     fn two_spellings_of_the_same_bytes_agree(
-        text in "/[a-z.é€😀 \\[?:@+~/]{0,12}",
+        text in "/[a-z.·é€😀 \\[?:@+~/]{0,12}",
         choices in prop::collection::vec((any::<bool>(), any::<bool>()), 64),
         encode_slash in prop::bool::weighted(0.1),
     ) {

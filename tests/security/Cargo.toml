@@ -1,5 +1,5 @@
 # Independent security tests. Run: cargo test --release --manifest-path tests/security/Cargo.toml
-# Open findings: add `-- --ignored`. An ignored test fails until its finding is fixed.
+# An ignored test, if there is one, belongs to an open finding: add `-- --ignored`.
 [package]
 name = "gateway-security-tests"
 version = "0.0.0"
