@@ -1,6 +1,6 @@
 # ADR-0005: Reject ambiguous framing from the retained raw request head
 
-Status: Proposed. Date: 2026-12-29. Task: IGW-007.
+Status: Accepted by the owner on 2026-12-29. Date: 2026-12-29. Task: IGW-007.
 
 **Context.** The spec wants ambiguous requests rejected, not repaired. When `Transfer-Encoding` (TE) is present, Pingora 0.9.1 removes `Content-Length` (CL) from the parsed headers before any filter runs. It also accepts bare LF in the request head. The Phase 0 assessment concluded that filters cannot see the conflict. That is wrong: Pingora keeps the head bytes, and `Session::to_h1_raw()` returns them in every filter. The header lines are the original bytes. The request line is not always: if it has illegal characters, Pingora first percent-encodes them in the target, so a bare CR arrives as `%0D`.
 

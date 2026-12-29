@@ -15,7 +15,7 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-009 | medium | `SCRIPT_NAME` from the client changes the path at gunicorn and is not in the header list | IGW-004, for IGW-006 | closed at f903efe, see SEC-014 |
 | SEC-010 | low | Kept risk: whitespace inside a segment, and Unicode conversions beyond rule 27 | IGW-004 | accepted by the owner on 2026-12-29, except SEC-011 |
 | SEC-011 | medium | glibc `iconv` transliteration still turns accepted paths into `..` or `/`: it drops U+200B, U+2060 and U+FEFF, and maps characters such as U+29F8 to a slash. Found in code review | IGW-011 | closed at f903efe, rest moved to SEC-012 |
-| SEC-012 | low | Kept risk: converters write `?` for characters they cannot convert | IGW-011 | open, owner decides |
+| SEC-012 | low | Kept risk: converters write `?` for characters they cannot convert | IGW-011 | accepted by the owner on 2026-12-29 |
 | SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 19fcac8, design only |
 | SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | closed at 99d4aef, design only |
 | SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | closed at 99d4aef, design only |

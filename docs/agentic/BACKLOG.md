@@ -103,7 +103,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit tests with valid and invalid files
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 
@@ -160,8 +160,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Request smuggling
 - **Performance impact:** Depends on the option
 - **Test requirements:** Raw-socket probe extended from the spike
-- **Status:** REVIEW
-- **Evidence:** `docs/architecture/adr/0005-ambiguous-framing.md`; every option run with raw sockets or ruled out from source
+- **Status:** DONE
+- **Evidence:** `docs/architecture/adr/0005-ambiguous-framing.md`; every option run with raw sockets or ruled out from source. Accepted by the owner on 2026-12-29
 - **Verified by:** security
 
 ### IGW-008: Structured logs and health endpoints
@@ -245,6 +245,6 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Prevents policy bypass in the router and policy engine
 - **Performance impact:** Small, in the rejection check
 - **Test requirements:** The model in `tests/security`, reviewed by security
-- **Status:** REVIEW
-- **Evidence:** Parser at 99d4aef, contract at 19fcac8, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 awaits the owner)
+- **Status:** DONE
+- **Evidence:** Parser at 99d4aef, contract at 19fcac8, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 accepted by the owner on 2026-12-29)
 - **Verified by:** qa and security

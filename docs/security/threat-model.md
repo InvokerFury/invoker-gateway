@@ -14,7 +14,7 @@ Covers path handling (IGW-004, IGW-011) and the framing design (ADR-0005). Other
 | Case, trailing slash, suffix, prefix boundary | Near match in router and policy, not built | Definition checked with a model, tests in IGW-005 and IGW-010 |
 | Path or method replaced by a header | Removed or rejected at ingress, not built | Tests in IGW-006 |
 | Characters that converters turn into structural characters, or delete | Rejected by rules 27 and 28 | Verified for glibc 2.39 to ASCII and NFKC |
-| Characters that converters replace with `?` | None | SEC-012, owner decides |
+| Characters that converters replace with `?` | None | SEC-012, accepted by the owner |
 | Other Unicode and legacy character set conversions | None | SEC-010, accepted by the owner |
 | Code that reads the path from somewhere else, such as `uri.path()` | Only `CanonicalPath` may reach router, policy and upstream | Check in IGW-006 |
 
