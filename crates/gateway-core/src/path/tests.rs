@@ -197,7 +197,7 @@ const LOOKALIKES: &str = "U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+
     U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, \
     U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, \
     U+FF3C, U+1F100, \
-    U+00BC to U+00BE, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, \
+    U+00BC to U+00BF, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, \
     U+2189, U+2215, U+2216, U+2571, U+2572, U+27CB, U+27CD, U+29E3, U+29E5, U+29F5, U+29F8, \
     U+29F9, U+33A7, U+33A8, U+33AE, U+33AF, U+33C6, U+33DE, U+33DF, U+1F494, U+1F609, U+1F60F, \
     U+1F615, U+1F61C, U+1F63C";
@@ -221,7 +221,7 @@ fn characters(list: &str) -> Vec<char> {
 #[test]
 fn every_non_ascii_character() {
     let lookalikes = characters(LOOKALIKES);
-    assert_eq!(lookalikes.len(), 103);
+    assert_eq!(lookalikes.len(), 104);
     let whitespace = characters(WHITESPACE);
     for character in '\u{80}'..=char::MAX {
         let encoded: String = character

@@ -224,8 +224,8 @@ fn is_lookalike(character: char) -> bool {
             | '\u{FF03}' | '\u{FF05}' | '\u{FF0E}' | '\u{FF0F}'
             | '\u{FF1B}' | '\u{FF1F}' | '\u{FF3C}'
             | '\u{1F100}'
-            // The output of glibc `iconv` contains one of them other than `.`.
-            | '\u{00BC}'..='\u{00BE}'
+            // glibc `iconv` converts it to text with one of them other than `.`.
+            | '\u{00BC}'..='\u{00BF}'
             | '\u{00F7}'
             | '\u{0374}' | '\u{0375}' | '\u{0387}'
             | '\u{1364}' | '\u{1367}'
