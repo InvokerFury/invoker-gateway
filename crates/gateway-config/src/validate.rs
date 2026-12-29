@@ -1,10 +1,11 @@
 //! Checks every value and builds the snapshot. Each check reports its error and goes on, so that
 //! one run shows all of them.
 
+mod headers;
 mod routes;
 mod upstreams;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,28 +13,11 @@ use std::time::Duration;
 use toml::Spanned;
 
 use crate::error::Errors;
-use crate::headers::{HeaderRules, has_unusual_character, same_name};
 use crate::schema::{self, List, Table};
 use crate::snapshot::{Limits, Listener, ListenerTls, SecretRef, Snapshot, Timeouts, Transport};
 
-const MAX_CONFIGURED_HEADERS: usize = 64;
-const MAX_HEADER_NAME_LEN: usize = 64;
 const MAX_NAME_LEN: usize = 63;
 const MAX_FILE_PATH_LEN: usize = 4096;
-
-/// Headers that describe the message itself. HTTP handling owns them.
-const STRUCTURAL_HEADERS: &[&str] = &[
-    "Host",
-    "Content-Length",
-    "Transfer-Encoding",
-    "Connection",
-    "Upgrade",
-    "TE",
-    "Trailer",
-    "Keep-Alive",
-    "Proxy-Connection",
-    "Expect",
-];
 
 /// `None` only if there is an error in `errors`.
 pub(crate) fn snapshot(file: schema::File, errors: &mut Errors<'_>) -> Option<Snapshot> {
@@ -46,8 +30,8 @@ pub(crate) fn snapshot(file: schema::File, errors: &mut Errors<'_>) -> Option<Sn
         file.timeouts.map(|Table(table)| table).unwrap_or_default(),
         errors,
     );
-    let headers = headers(
-        file.headers.map(|Table(table)| table).unwrap_or_default(),
+    let headers = headers::headers(
+        &file.headers.map(|Table(table)| table).unwrap_or_default(),
         errors,
     );
     let upstreams = upstreams::upstreams(file.upstreams, errors);
@@ -88,6 +72,9 @@ fn listener(list: List<Table<schema::Listener>>, errors: &mut Errors<'_>) -> Opt
         let at = start(&table);
         let Table(table) = table.into_inner();
         let address = socket_address(&table.address, errors);
+        if address.is_some_and(|address| !can_listen_on(address.ip())) {
+            errors.push(start(&table.address), "this address cannot be a listener");
+        }
         let tls = table.tls.map(|Table(tls)| {
             let certificate = file_path(tls.certificate, errors);
             let private_key = file_path(tls.private_key.0.file, errors);
@@ -105,6 +92,14 @@ fn listener(list: List<Table<schema::Listener>>, errors: &mut Errors<'_>) -> Opt
     let first = listeners.next().flatten();
     listeners.for_each(drop); // reports the errors of the others
     first
+}
+
+/// Not multicast, reserved or broadcast, also when such an IPv4 address is written as IPv6.
+fn can_listen_on(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => !matches!(ip.octets(), [224..=255, ..]),
+        IpAddr::V6(ip) => !ip.is_multicast(),
+    }
 }
 
 /// `tls` is `Some(None)` if the table is there but invalid.
@@ -204,6 +199,7 @@ fn timeouts(table: schema::Timeouts, errors: &mut Errors<'_>) -> Timeouts {
         upstream_read: millis(get(table.upstream_read_ms, 60_000, 100..=3_600_000)),
         upstream_write: millis(get(table.upstream_write_ms, 60_000, 100..=3_600_000)),
         upstream_idle: millis(get(table.upstream_idle_ms, 60_000, 100..=3_600_000)),
+        request_total: millis(get(table.request_total_ms, 300_000, 1000..=86_400_000)),
         upgrade_idle: millis(get(table.upgrade_idle_ms, 3_600_000, 1000..=86_400_000)),
         shutdown: seconds(get(table.shutdown_s, 30, 1..=3600)),
     };
@@ -243,62 +239,4 @@ fn integer(
 /// The bounds fit into `usize`. If they did not, a limit of 0 would deny everything.
 fn size(number: u64) -> usize {
     usize::try_from(number).unwrap_or(0)
-}
-
-fn headers(table: schema::Headers, errors: &mut Errors<'_>) -> HeaderRules {
-    let mut rules = HeaderRules {
-        reject: header_names(&table.reject, errors),
-        remove: header_names(&table.remove, errors),
-        allow: Vec::new(),
-    };
-    let allow = header_names(&table.allow, errors);
-    for entry in table.allow.iter().take(MAX_CONFIGURED_HEADERS) {
-        let name = entry.get_ref();
-        if !allow.contains(name) {
-            continue; // already reported
-        }
-        if rules.is_rejected(name) || rules.is_removed(name) {
-            errors.push(
-                start(entry),
-                "a header that is rejected or removed cannot be allowed",
-            );
-        } else if !has_unusual_character(name) {
-            errors.push(
-                start(entry),
-                "this header is forwarded without being allowed",
-            );
-        }
-    }
-    rules.allow = allow;
-    rules
-}
-
-/// Returns the valid names of a list.
-fn header_names(list: &[Spanned<String>], errors: &mut Errors<'_>) -> Vec<String> {
-    if let Some(entry) = list.get(MAX_CONFIGURED_HEADERS) {
-        errors.push(start(entry), "expected at most 64 header names");
-    }
-    let mut names = Vec::new();
-    for entry in list.iter().take(MAX_CONFIGURED_HEADERS) {
-        let name = entry.get_ref();
-        if !(1..=MAX_HEADER_NAME_LEN).contains(&name.len()) || !name.bytes().all(is_token_byte) {
-            errors.push(start(entry), "expected a header name of 1 to 64 characters");
-        } else if STRUCTURAL_HEADERS
-            .iter()
-            .any(|header| same_name(header, name))
-        {
-            errors.push(
-                start(entry),
-                "this header belongs to HTTP itself and cannot be listed",
-            );
-        } else {
-            names.push(name.clone());
-        }
-    }
-    names
-}
-
-/// The characters of an HTTP token.
-fn is_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }

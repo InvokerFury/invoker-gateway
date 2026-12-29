@@ -110,10 +110,11 @@ fn server_name(text: Spanned<String>, errors: &mut Errors<'_>) -> Option<String>
     let is_canonical =
         CanonicalHost::parse(name.as_bytes()).is_ok_and(|host| host.as_str() == name);
     let is_ip = name.starts_with('[') || name.parse::<Ipv4Addr>().is_ok();
-    if !is_canonical || is_ip {
+    // For `a_b`, Pingora would also accept a certificate for `a-b`.
+    if !is_canonical || is_ip || name.contains('_') {
         errors.push(
             at,
-            "expected a DNS name in lower case, without a port or trailing dot",
+            "expected a DNS name in lower case, without `_`, a port or a trailing dot",
         );
         return None;
     }
@@ -174,9 +175,14 @@ const NOT_AN_UPSTREAM: &str = "this address cannot be an upstream";
 
 fn classify_v4(ip: Ipv4Addr) -> Result<Option<Class>, &'static str> {
     match ip.octets() {
-        [169, 254, 169, 254] | [100, 100, 100, 200] | [168, 63, 129, 16] => {
-            Ok(Some(Class::Metadata))
-        }
+        [169, 254, 169, 254]
+        // AWS containers: ECS, then EKS.
+        | [169, 254, 170, 2 | 23]
+        // Azure, Alibaba, Oracle classic, Scaleway.
+        | [168, 63, 129, 16]
+        | [100, 100, 100, 200]
+        | [192, 0, 0, 192]
+        | [169, 254, 42, 42] => Ok(Some(Class::Metadata)),
         // This network, multicast and reserved.
         [0 | 224..=255, ..] => Err(NOT_AN_UPSTREAM),
         [127, ..] => Ok(Some(Class::Loopback)),
@@ -187,14 +193,19 @@ fn classify_v4(ip: Ipv4Addr) -> Result<Option<Class>, &'static str> {
 
 fn classify_v6(ip: Ipv6Addr) -> Result<Option<Class>, &'static str> {
     match ip.segments() {
-        [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254] | [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x254] => {
-            Ok(Some(Class::Metadata))
-        }
+        // AWS instances and EKS, Google, Oracle, Scaleway.
+        [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254 | 0x23]
+        | [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254]
+        | [0xfd00, 0xc1, 0, 0, 0, 0, 0xa9fe, 0xa9fe]
+        | [0xfd00, 0x42, 0, 0, 0, 0, 0, 0x42] => Ok(Some(Class::Metadata)),
         [0, 0, 0, 0, 0, 0, 0, 0] => Err(NOT_AN_UPSTREAM),
         [0, 0, 0, 0, 0, 0, 0, 1] => Ok(Some(Class::Loopback)),
         // Link-local and multicast.
         [0xfe80..=0xfebf | 0xff00..=0xffff, ..] => Err(NOT_AN_UPSTREAM),
         [0, 0, 0, 0, 0, 0 | 0xffff, ..]
+        | [0, 0, 0, 0, 0xffff, 0, ..]
+        // ISATAP
+        | [_, _, _, _, 0 | 0x200, 0x5efe, ..]
         | [0x64, 0xff9b, 0, 0, 0, 0, ..]
         | [0x64, 0xff9b, 1, ..]
         | [0x2002, ..]

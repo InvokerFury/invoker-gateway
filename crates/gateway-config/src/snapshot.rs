@@ -104,6 +104,8 @@ pub struct Timeouts {
     pub upstream_read: Duration,
     pub upstream_write: Duration,
     pub upstream_idle: Duration,
+    /// From the complete request head to the last byte of the response, or to a 101.
+    pub request_total: Duration,
     pub upgrade_idle: Duration,
     pub shutdown: Duration,
 }

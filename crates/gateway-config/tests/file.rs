@@ -116,6 +116,14 @@ fn wrong_types_are_rejected() {
             "tls = { certificate = '/c', private_key = §['/k'] }",
         ),
         format!("version = 1\nlimits = §[1024, 1, 1]\n{LISTENER}{UPSTREAM}{ROUTE}"),
+        format!("version = 1\ntimeouts = §[1000]\n{LISTENER}{UPSTREAM}{ROUTE}"),
+        format!("version = 1\nheaders = §[['X-A']]\n{LISTENER}{UPSTREAM}{ROUTE}"),
+        format!("version = 1\nupstreams = [§['u', '10.0.0.1:80']]\n{LISTENER}{ROUTE}"),
+        format!("version = 1\nroutes = [§['r', ['h'], 'prefix', '/']]\n{LISTENER}{UPSTREAM}"),
+        replaced(
+            "'10.0.0.1:80'\nplaintext = true",
+            "'10.0.0.1:80'\ntls = §['n']",
+        ),
         format!("version = 1\nlimits = §1979-05-27\n{LISTENER}{UPSTREAM}{ROUTE}"),
         format!("version = 1\nlisteners = [§['0.0.0.0:80']]\n{UPSTREAM}{ROUTE}"),
     ] {
@@ -240,6 +248,9 @@ fn the_version_is_checked_first() {
             &["unsupported version"],
         );
     }
+    // A file that does not parse has no reliable version.
+    rejects("version = 2\nx = §y\n", &["invalid TOML syntax"]);
+    rejects("version = 2\nx = 1\n§x = 1\n", &["duplicate key"]);
     rejects("§unknown = 1\n", &["missing field `version`"]);
     rejects("§", &["missing field `version`"]);
 }

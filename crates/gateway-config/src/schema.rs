@@ -94,6 +94,7 @@ pub(crate) struct Timeouts {
     pub(crate) upstream_read_ms: Integer,
     pub(crate) upstream_write_ms: Integer,
     pub(crate) upstream_idle_ms: Integer,
+    pub(crate) request_total_ms: Integer,
     pub(crate) upgrade_idle_ms: Integer,
     pub(crate) shutdown_s: Integer,
 }

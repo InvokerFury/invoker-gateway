@@ -32,6 +32,11 @@ const REMOVED: &[&str] = &[
     "Path-Info",
     "Remote-User",
     "X-Real-IP",
+    "True-Client-IP",
+    "Client-IP",
+    "X-Client-IP",
+    "X-Cluster-Client-IP",
+    "Proxy",
     "X-Consumer-ID",
     "X-Consumer-Groups",
 ];
@@ -70,7 +75,16 @@ fn built_in_lists() {
         assert_in_every_spelling("", name, Remove);
     }
     let snapshot = valid(&with(""));
-    for name in ["api_key", "x.y", "a b", "é", "content_length", "a!"] {
+    for name in [
+        "api_key",
+        "x.y",
+        "x.forwarded.for",
+        "x.http.method",
+        "a b",
+        "é",
+        "content_length",
+        "a!",
+    ] {
         assert_eq!(snapshot.header_action(name), Remove, "{name}");
     }
     for name in [
@@ -80,6 +94,7 @@ fn built_in_lists() {
         "X-Request-ID",
         "Api-Key",
         "X-Forwardedness",
+        "Proxy-Authorization",
         "a1",
     ] {
         assert_eq!(snapshot.header_action(name), Forward, "{name}");
@@ -99,30 +114,66 @@ fn allow_forwards_only_the_listed_spelling() {
 
 #[test]
 fn names_that_cannot_be_allowed() {
-    for name in REJECTED.iter().chain(REMOVED) {
-        let name = name.replace('-', "_");
+    let rejects_allow = |name: &str, message| {
         rejects(
             &with(&format!("[headers]\nallow = [§'{name}']\n")),
-            &["cannot be allowed"],
+            &[message],
         );
+    };
+    for name in REJECTED.iter().chain(REMOVED) {
+        for separator in ["-", "_", ".", "!"] {
+            rejects_allow(&name.replace('-', separator), "cannot be allowed");
+        }
     }
-    for (lists, message) in [
-        ("allow = [§'Api-Key']", "forwarded without being allowed"),
-        (
-            "allow = [§'api_key']\nremove = ['api_key']",
-            "cannot be allowed",
-        ),
-        (
-            "allow = [§'api_key']\nremove = ['Api-Key']",
-            "cannot be allowed",
-        ),
-        (
-            "allow = [§'api_key']\nreject = ['API-KEY']",
-            "cannot be allowed",
-        ),
+    rejects_allow("X-Forwarded.For", "cannot be allowed");
+    rejects_allow("Api-Key", "forwarded without being allowed");
+}
+
+/// The error is in `allow` if possible, otherwise at the second name, in any order of the lists.
+#[test]
+fn a_name_is_listed_only_once() {
+    let line = |number| format!("already listed on line {number}");
+    for (lists, first) in [
+        ("remove = ['X-A', §'X-A']", 16),
+        ("reject = ['X-A', §'x.a']", 16),
+        ("allow = ['x_a', §'X.A']", 16),
+        ("reject = ['X-A']\nremove = [§'x_a']", 16),
+        ("remove = ['X-A']\nreject = [§'x.a']", 16),
+        ("remove = ['X-A']\nallow = [§'x.a']", 16),
+        ("allow = [§'x.a']\nremove = ['X-A']", 17),
+        ("allow = [§'x_a']\nreject = ['X-A']", 17),
     ] {
-        rejects(&with(&format!("[headers]\n{lists}\n")), &[message]);
+        rejects(&with(&format!("[headers]\n{lists}\n")), &[&line(first)]);
     }
+    rejects(
+        &with("[headers]\nallow = [§'x_a']\nremove = ['X-A']\nreject = [§'X-A']\n"),
+        &[&line(17), &line(17)],
+    );
+}
+
+#[test]
+fn built_in_names_can_be_repeated_where_that_has_the_effect_it_says() {
+    assert_in_every_spelling("[headers]\nremove = ['X-Real-IP']\n", "X-Real-IP", Remove);
+    let headers = "[headers]\nreject = ['X-Forwarded-For', 'X-HTTP-Method']\n";
+    assert_in_every_spelling(headers, "X-Forwarded-For", Reject);
+    assert_in_every_spelling(headers, "X-Forwarded-Host", Remove);
+    for name in REJECTED {
+        for separator in ["-", "_", "."] {
+            let name = name.replace('-', separator);
+            rejects(
+                &with(&format!("[headers]\nremove = [§'{name}']\n")),
+                &["always rejected with 400"],
+            );
+        }
+    }
+}
+
+/// Only the checks of the file treat `.` like `-`.
+#[test]
+fn requests_are_compared_less_strictly_than_the_file() {
+    let snapshot = valid(&with("[headers]\nreject = ['X-A']\n"));
+    assert_eq!(snapshot.header_action("x_a"), Reject);
+    assert_eq!(snapshot.header_action("x.a"), Remove);
 }
 
 #[test]
@@ -141,16 +192,23 @@ fn names_are_checked_in_every_list() {
     for list in ["reject", "remove", "allow"] {
         let source = |names: &str| with(&format!("[headers]\n{list} = [{names}]\n"));
         for name in STRUCTURAL {
-            for name in [(*name).to_owned(), name.to_lowercase().replace('-', "_")] {
+            for name in [
+                (*name).to_owned(),
+                name.to_lowercase().replace('-', "_"),
+                name.replace('-', "."),
+            ] {
                 rejects(&source(&format!("§'{name}'")), &["belongs to HTTP itself"]);
             }
         }
-        valid(&source(&format!("'{longest}', 'x!#$%&*+.^_`|~'")));
+        valid(&source(&format!("'{longest}', 'x!#$%&+.^_`|~'")));
         for name in ["", "a b", "a:", "é", "a\\r\\nb", "a/b", &too_long] {
             rejects(
                 &source(&format!("§\"{name}\"")),
                 &["expected a header name"],
             );
+        }
+        for name in ["X-Internal-*", "*", "x*y_z"] {
+            rejects(&source(&format!("§'{name}'")), &["there are no wildcards"]);
         }
         let many: Vec<_> = (0..64).map(|index| format!("'x_{index}'")).collect();
         valid(&source(&many.join(", ")));

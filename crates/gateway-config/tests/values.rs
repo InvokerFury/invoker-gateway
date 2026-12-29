@@ -44,6 +44,7 @@ fn defaults() {
     assert_eq!(timeouts.upstream_read, seconds(60));
     assert_eq!(timeouts.upstream_write, seconds(60));
     assert_eq!(timeouts.upstream_idle, seconds(60));
+    assert_eq!(timeouts.request_total, seconds(300));
     assert_eq!(timeouts.upgrade_idle, seconds(3600));
     assert_eq!(timeouts.shutdown, seconds(30));
     assert_eq!(upstream_of(&snapshot).protocol, Protocol::Http1);
@@ -59,7 +60,7 @@ fn defaults() {
 #[test]
 fn numbers_have_bounds() {
     type Read = fn(&Snapshot) -> u128;
-    let rows: [(&str, &str, u64, u64, Read); 12] = [
+    let rows: [(&str, &str, u64, u64, Read); 13] = [
         ("limits", "max_header_bytes", 1024, 262_144, |s| {
             s.limits().max_header_bytes as u128
         }),
@@ -90,6 +91,9 @@ fn numbers_have_bounds() {
         ("timeouts", "upstream_idle_ms", 100, 3_600_000, |s| {
             s.timeouts().upstream_idle.as_millis()
         }),
+        ("timeouts", "request_total_ms", 1000, 86_400_000, |s| {
+            s.timeouts().request_total.as_millis()
+        }),
         ("timeouts", "upgrade_idle_ms", 1000, 86_400_000, |s| {
             s.timeouts().upgrade_idle.as_millis()
         }),
@@ -118,6 +122,50 @@ fn numbers_have_bounds() {
         rejects(
             &with(&format!("[{table}]\n{other}{field} = §-1\n")),
             &[&expected],
+        );
+    }
+}
+
+#[test]
+fn request_total_may_be_below_other_timeouts() {
+    let source =
+        "[timeouts]\nrequest_total_ms = 1000\nclient_read_ms = 2000\nupstream_read_ms = 2000\n";
+    valid(&with(source));
+}
+
+#[test]
+fn every_spelling_of_an_integer_is_accepted() {
+    for value in ["1024", "0x400", "1_024", "0o2000", "0b100_0000_0000"] {
+        let snapshot = valid(&with(&format!("[limits]\nmax_header_bytes = {value}\n")));
+        assert_eq!(snapshot.limits().max_header_bytes, 1024, "{value}");
+    }
+}
+
+#[test]
+fn multicast_and_reserved_addresses_cannot_listen() {
+    for address in [
+        "223.255.255.255:80",
+        "0.0.0.0:80",
+        "[::]:80",
+        "[feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:80",
+        "[::ffff:223.255.255.255]:80",
+    ] {
+        valid(&replaced("0.0.0.0:80", address));
+    }
+    for address in [
+        "224.0.0.0:80",
+        "224.0.0.1:80",
+        "239.255.255.255:80",
+        "240.0.0.1:80",
+        "255.255.255.255:80",
+        "[ff00::]:80",
+        "[ff02::1]:80",
+        "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:80",
+        "[::ffff:224.0.0.1]:80",
+    ] {
+        rejects(
+            &replaced("'0.0.0.0:80'", &format!("§'{address}'")),
+            &["cannot be a listener"],
         );
     }
 }
@@ -331,11 +379,23 @@ fn every_row_of_the_address_table() {
         ("168.63.129.17", FREE),
         ("169.253.255.255", FREE),
         ("169.254.0.0", LINK_LOCAL),
+        ("169.254.42.41", LINK_LOCAL),
+        ("169.254.42.42", METADATA),
+        ("169.254.42.43", LINK_LOCAL),
         ("169.254.169.253", LINK_LOCAL),
         ("169.254.169.254", METADATA),
         ("169.254.169.255", LINK_LOCAL),
+        ("169.254.170.1", LINK_LOCAL),
+        ("169.254.170.2", METADATA),
+        ("169.254.170.3", LINK_LOCAL),
+        ("169.254.170.22", LINK_LOCAL),
+        ("169.254.170.23", METADATA),
+        ("169.254.170.24", LINK_LOCAL),
         ("169.254.255.255", LINK_LOCAL),
         ("169.255.0.0", FREE),
+        ("192.0.0.191", FREE),
+        ("192.0.0.192", METADATA),
+        ("192.0.0.193", FREE),
         ("223.255.255.255", FREE),
         ("224.0.0.0", NEVER),
         ("239.255.255.255", NEVER),
@@ -351,6 +411,25 @@ fn every_row_of_the_address_table() {
         ("::ffff:127.0.0.1", EMBEDDED),
         ("::ffff:ffff:ffff", EMBEDDED),
         ("::1:0:0:0", FREE),
+        ("::fffe:ffff:ffff:ffff", FREE),
+        ("::ffff:0:0:0", EMBEDDED),
+        ("::ffff:0:7f00:1", EMBEDDED),
+        ("::ffff:0:169.254.169.254", EMBEDDED),
+        ("::ffff:0:ffff:ffff", EMBEDDED),
+        ("::ffff:1:0:0", FREE),
+        ("fd00::5efd:ffff:ffff", FREE),
+        ("fd00::5efe:0:0", EMBEDDED),
+        ("fd00::5efe:169.254.169.254", EMBEDDED),
+        ("fd00::5efe:ffff:ffff", EMBEDDED),
+        ("fd00::5eff:0:0", FREE),
+        ("fd00::1:5efe:7f00:1", FREE),
+        ("fd00::1ff:5efe:7f00:1", FREE),
+        ("fd00::200:5efd:ffff:ffff", FREE),
+        ("fd00::200:5efe:0:0", EMBEDDED),
+        ("2003:1:2:3:200:5efe:127.0.0.1", EMBEDDED),
+        ("fd00::200:5efe:ffff:ffff", EMBEDDED),
+        ("fd00::200:5eff:0:0", FREE),
+        ("fd00::201:5efe:7f00:1", FREE),
         ("64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff", FREE),
         ("64:ff9b::", EMBEDDED),
         ("64:ff9b::ffff:ffff", EMBEDDED),
@@ -367,6 +446,15 @@ fn every_row_of_the_address_table() {
         ("2002::", EMBEDDED),
         ("2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", EMBEDDED),
         ("2003::", FREE),
+        ("fd00:42::41", FREE),
+        ("fd00:42::42", METADATA),
+        ("fd00:42::43", FREE),
+        ("fd00:c1::a9fe:a9fd", FREE),
+        ("fd00:c1::a9fe:a9fe", METADATA),
+        ("fd00:c1::a9fe:a9ff", FREE),
+        ("fd00:ec2::22", FREE),
+        ("fd00:ec2::23", METADATA),
+        ("fd00:ec2::24", FREE),
         ("fd00:ec2::253", FREE),
         ("fd00:ec2::254", METADATA),
         ("fd00:ec2::255", FREE),
@@ -475,6 +563,9 @@ fn upstream_tls_and_protocol() {
         "Orders.example",
         "orders.example.",
         "orders:443",
+        "a_b.example.com",
+        "a.b_c.example.com",
+        "example.co_m",
         "a..b",
         "é",
     ] {

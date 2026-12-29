@@ -15,6 +15,12 @@ const REMOVED: &[&str] = &[
     "Path-Info",
     "Remote-User",
     "X-Real-IP",
+    "True-Client-IP",
+    "Client-IP",
+    "X-Client-IP",
+    "X-Cluster-Client-IP",
+    // CGI programs see it as `HTTP_PROXY`.
+    "Proxy",
 ];
 
 /// `X-Consumer-` is reserved for the identity headers of the gateway.
@@ -38,9 +44,13 @@ pub(crate) struct HeaderRules {
 
 impl HeaderRules {
     pub(crate) fn action(&self, name: &str) -> HeaderAction {
-        if self.is_rejected(name) {
+        let is_listed = |list: &[String]| list.iter().any(|entry| same_name(entry, name));
+        if is_built_in_rejected(name, same_name) || is_listed(&self.reject) {
             HeaderAction::Reject
-        } else if self.is_removed(name) || has_unusual_character(name) && !self.is_allowed(name) {
+        } else if is_built_in_removed(name, same_name)
+            || is_listed(&self.remove)
+            || has_unusual_character(name) && !self.is_allowed(name)
+        {
             HeaderAction::Remove
         } else {
             HeaderAction::Forward
@@ -53,20 +63,19 @@ impl HeaderRules {
             .iter()
             .any(|entry| entry.eq_ignore_ascii_case(name))
     }
+}
 
-    pub(crate) fn is_rejected(&self, name: &str) -> bool {
-        REJECTED.iter().any(|entry| same_name(entry, name))
-            || self.reject.iter().any(|entry| same_name(entry, name))
-    }
+/// `same` compares two names, because the checks of the file are stricter than those of requests.
+pub(crate) fn is_built_in_rejected(name: &str, same: fn(&str, &str) -> bool) -> bool {
+    REJECTED.iter().any(|entry| same(entry, name))
+}
 
-    pub(crate) fn is_removed(&self, name: &str) -> bool {
-        REMOVED.iter().any(|entry| same_name(entry, name))
-            || self.remove.iter().any(|entry| same_name(entry, name))
-            || REMOVED_PREFIXES.iter().any(|prefix| {
-                name.split_at_checked(prefix.len())
-                    .is_some_and(|(start, _)| same_name(prefix, start))
-            })
-    }
+pub(crate) fn is_built_in_removed(name: &str, same: fn(&str, &str) -> bool) -> bool {
+    REMOVED.iter().any(|entry| same(entry, name))
+        || REMOVED_PREFIXES.iter().any(|prefix| {
+            name.split_at_checked(prefix.len())
+                .is_some_and(|(start, _)| same(prefix, start))
+        })
 }
 
 /// CGI-style servers treat such names like others, for example `SCRIPT_NAME` like `Script-Name`.
@@ -77,7 +86,7 @@ pub(crate) fn has_unusual_character(name: &str) -> bool {
 }
 
 /// Compares without case and with `_` equal to `-`.
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
+fn same_name(a: &str, b: &str) -> bool {
     let fold = |byte: u8| match byte {
         b'_' => b'-',
         _ => byte.to_ascii_lowercase(),
