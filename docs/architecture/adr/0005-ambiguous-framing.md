@@ -36,7 +36,7 @@ The module runs after every module that changes the response. The `ProxyHttp` fi
 
 A client that sends nothing more is closed by the client read timeout. The gateway sets it from configuration for every request; Pingora's default is 60 seconds.
 
-A probe with this module passed 17 kinds of early response from HTTP/1.1 and HTTP/2 upstreams, each with a CL and a chunked request. Without it, late bytes reached the upstream in every case. This probe did not cover `HEAD` or upgraded connections; IGW-006 tests them.
+A probe with this module passed 17 kinds of early response from HTTP/1.1 and HTTP/2 upstreams, each with a CL and a chunked request. Without it, late bytes reached the upstream in every case. This probe did not cover `HEAD` or upgraded connections; IGW-015 and IGW-017 test them.
 
 **Upgrade.** After a 101 response the connection is a tunnel that no policy checks. So upgrades are off, and a route must enable them:
 

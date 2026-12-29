@@ -1,6 +1,6 @@
 # Path normalisation contract
 
-Tasks IGW-004 and IGW-011, spec sections 3.2 and 6.1. Revised 2026-12-29 for SEC-008, SEC-009 and SEC-011.
+Tasks IGW-004 and IGW-011, spec sections 3.2 and 6.1. Revised 2026-12-29 for SEC-008, SEC-009, SEC-011, SEC-018 and SEC-019.
 
 The router, the policy engine and the upstream all use the same canonical path. Where two servers could read a path differently, the gateway rejects it. It rewrites only percent-encoding, and only when one result is possible.
 
@@ -95,7 +95,7 @@ For every accepted input:
 ## What the caller does (IGW-006)
 
 - Read the target with Pingora's `raw_path()`, never `uri.path()`, which turns `http://h/admin` into `/admin` and hides the absolute form. Call `split_target`, then `parse`. Answer any rejection with 400 and contact no upstream.
-- The upstream receives the canonical path, then `?` and the query if there was one, as `split_target` returned it. The query is unchecked here. IGW-006 limits the total size, and matching on query parameters needs its own contract.
+- The upstream receives the canonical path, then `?` and the query if there was one, as `split_target` returned it. The query is unchecked here. IGW-016 limits the total size, and matching on query parameters needs its own contract.
 - Path rewrites run on the canonical path, and their output is parsed again. A rejected output gives 500 and contacts no upstream.
 
 Pingora 0.9.1 changes some HTTP/1 targets before our code runs (tested). The router and the upstream still agree, but tests with real sockets see this instead of the table:
@@ -108,17 +108,17 @@ Pingora 0.9.1 changes some HTTP/1 targets before our code runs (tested). The rou
 | Raw control byte | `%01` and so on | `ControlCharacter` |
 | `?x` | `?x` | `Empty` |
 
-Pingora's parse errors contain the target with its query and, for a malformed header, up to 2048 bytes of the request **including `Authorization`** (tested). Its `request_summary()` contains the query. None of these may be logged (IGW-006, IGW-008).
+Pingora's parse errors contain the target with its query and, for a malformed header, up to 2048 bytes of the request **including `Authorization`** (tested). Its `request_summary()` contains the query. None of these may be logged (tested in IGW-008).
 
-### Headers that replace the path or method
+### Headers that replace the path or method (IGW-013)
 
-Some servers take the path, user or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style servers treat them alike. The rules apply in this order:
+Some servers take the path, user, client address or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style servers treat them alike. The rules apply in this order:
 
 1. **Rejected with 400:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`. Removing them would run a different method than the client asked for.
-2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`, `X-Real-IP`, and `X-Consumer-*`, which is reserved for the gateway's identity headers. The gateway then sets its own forwarding headers, see below.
+2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`, `X-Real-IP`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Proxy`, and `X-Consumer-*`, which is reserved for the gateway's identity headers. The gateway then sets its own forwarding headers, see below. `Proxy` is on the list because CGI programs see it as `HTTP_PROXY` ([httpoxy](https://httpoxy.org/)). The list cannot be complete: operators add other headers their upstream trusts.
 3. **Also removed:** every other header whose name has a character besides letters, digits and `-`. This covers `SCRIPT_NAME` at gunicorn and any unknown header of that kind. nginx drops names with `_` by default too.
 
-Configuration can add names to 1 and 2, never remove them. It can allow a single name from 3, such as `api_key`, but not one that equals a name in 1 or 2 or a header the gateway sets itself.
+Configuration can add names to 1 and 2, never remove them. It can allow a single name from 3, such as `api_key`, but not one that equals a name in 1 or 2 or a header the gateway sets itself. For this check every character other than a letter or digit counts as `-`, so `x.forwarded.for` cannot be allowed either.
 
 **Headers the gateway sets**, such as identity and forwarding headers, are set only in `upstream_request_filter`. Pingora removes every header the client names in `Connection`, and it does so after `request_filter` but before `upstream_request_filter`. A header set earlier can therefore be removed by the client (tested). For `Host`, `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`, Pingora answers 400 instead.
 

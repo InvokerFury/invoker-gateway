@@ -90,7 +90,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - **File.** The example in `docs/architecture/configuration.md` loads. Each field has a test for its default, its lowest and highest value, and one step outside each bound
   - Unknown fields at every level, duplicate keys and tables, wrong types and missing fields are rejected with the right line and column, also with CRLF, a BOM and non-ASCII text before the error
-  - `version = 2` together with an unknown field reports the version. A missing version is rejected
+  - `version = 2` together with an unknown field reports the version. With a syntax error or a duplicate key, that error is reported. A missing version is rejected
   - A file with three independent validation errors reports all three, sorted by position
   - Dangling upstream references, duplicate names and a `tls`/`plaintext` pair that is absent, both set or `false` are rejected
   - `load` accepts a file of 1 MiB and rejects one byte more without reading the rest. Invalid UTF-8 is an error
@@ -100,7 +100,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `Debug` of the snapshot does not contain the path of the private key
   - **Upstream addresses.** Every row of the address table is tested with the first and last address of each range and the neighbours outside it. Host names, `127.1:80`, `0177.0.0.1:80`, port 0 and IPv6 zones are rejected
   - `169.254.169.254` is rejected with `link-local` allowed and accepted with `metadata`. A class that does not fit the address is rejected
-  - `tls` without `server_name`, with an empty one or with an IP address is rejected. `http2` without `tls` is rejected
+  - `tls` without `server_name`, with an empty one, with an IP address or with `_` in any label is rejected. `http2` without `tls` is rejected
   - **Hosts.** `API.Example.com`, `api.example.com.` and `api.example.com:8443` parse to `api.example.com`. In the file each is rejected and the error shows that form
   - Rejected hosts: empty, `a..b`, `a.b..`, `-a.b`, a label of 64 characters, a name of 254 bytes, `é.com`, `a%41.com`, `u@h`, `h:`, `h:65536`, `h:+80`, `127.1`, `0x7f.1`, `[::1`, `[fe80::1%2]`. `[2001:DB8:0:0::1]:443` gives `[2001:db8::1]`
   - Parsing the result of `CanonicalHost::parse` again gives the same result, and it never panics (property tests)
@@ -118,11 +118,22 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - **Methods and upgrades.** A method the route does not list gives `MethodNotAllowed`, also when a wider route lists it. Without `methods`, exactly the seven defaults are accepted. `get`, `CONNECT`, `TRACE` and duplicates are rejected in the file
   - Two routes with the same path and different methods conflict
   - `upgrade` is off by default. `upgrade = true` is rejected without `GET` or with an `http2` upstream
-  - **Headers.** `header_action` gives the path contract's result for every name in its lists 1 to 3, in any letter case and with `_` for `-`, and also removes `X-Consumer-ID` and `X-Real-IP`
+  - **Headers.** `header_action` gives the path contract's result for every name in its lists 1 to 3, in any letter case and with `_` for `-`, including `X-Consumer-ID`, `X-Real-IP`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Proxy` (SEC-018)
   - `allow = ["api_key"]` forwards `api_key` and `API_KEY`; without it, `api_key` is removed. Rejected in `allow`: `X_Forwarded_For`, `SCRIPT_NAME`, `X_HTTP_Method`, `content_length`, `Api-Key`, and any name also in `remove` or `reject`
   - Configured names in `reject` and `remove` work. `Host`, `Content-Length` and the other structural names are rejected in every list
   - **Snapshot.** Compiling the same bytes twice, in one process and in two, gives equal snapshots with equal `Debug` output
   - `cargo tree -e normal`: `gateway-core` shows only itself; `gateway-config` shows only `gateway-core`, `toml`, `serde` and their dependencies. `cargo audit` is clean
+  - **Review round 1.** Every address in the design's metadata table is rejected without a class and with `link-local`, and accepted with `metadata` (SEC-016)
+  - `[::ffff:0:169.254.169.254]:80`, `[::ffff:0:7f00:1]:80`, `[fd00::5efe:169.254.169.254]:80` and `[fd00::200:5efe:127.0.0.1]:80` are rejected with every class; `[fd00::1:5efe:7f00:1]:80` is accepted (SEC-017)
+  - Rejected in `allow`: `x.forwarded.for`, `script.name`, `X-Forwarded.For`, `content.length`, `x.http.method`. `allow = ["api_key", "x.y"]` loads (SEC-019)
+  - A configured header name with `*` is rejected in every list
+  - The same name twice is rejected, in one list and across lists, also as `X-A` and `x.a`. The error is at the entry in `allow` if one is involved, otherwise at the second name in the file
+  - `remove = ["X-Real-IP"]` loads. `reject = ["X-Forwarded-For"]` loads and gives `Reject`. `remove = ["X-HTTP-Method"]` is rejected
+  - `request_total_ms` is 300000 by default, accepts 1000 and 86400000, and rejects 999 and 86400001. A value below another timeout loads
+  - Listener addresses `224.0.0.1:80`, `239.255.255.255:80`, `240.0.0.1:80`, `255.255.255.255:80` and `[ff02::1]:80` are rejected; `223.255.255.255:80`, `0.0.0.0:80` and `[::]:80` are accepted
+  - `max_header_bytes = 0x400` and `1_024` both give 1024
+  - An array where a table is expected is a wrong type, for `limits`, `timeouts`, `headers`, `tls`, `private_key` and the entries of `listeners`, `upstreams` and `routes`
+  - The tests for SEC-016 to SEC-019 in `tests/security` pass without `#[ignore]`
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit and property tests with valid and invalid files
@@ -132,7 +143,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 ### IGW-006: Proxy skeleton and routing
 
-- **Description:** `gateway-proxy`: one TLS or plaintext listener, routes from the snapshot, HTTP/1.1 upstream. Design needed: `docs/architecture/configuration.md` gives the inputs. This build faces trusted test traffic only until IGW-012 to IGW-017 are done.
+- **Description:** `gateway-proxy`: one TLS or plaintext listener, routes from the snapshot, HTTP/1.1 upstream. Design needed: `docs/architecture/configuration.md` gives the inputs. This build faces trusted test traffic only until IGW-008, IGW-009 and IGW-012 to IGW-017 are done.
 - **Priority:** P1
 - **Dependencies:** IGW-005, IGW-007, IGW-011
 - **Assigned agent:** rust-backend
@@ -147,6 +158,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - A known path with another method gives 405 with `Allow`
   - An invalid host gives 400, and so does HTTP/2 with differing `Host` and `:authority`
   - Every route uses `H1UpgradePolicy::Deny` until IGW-017
+  - The gateway exits with an error that names the setting and the task, opens no port and contacts no upstream, for each of these alone: a route to an upstream with `tls` and `http1`; one with `tls` and `http2`; `upgrade = true`; each `limits` and `timeouts` field at a value other than its default; one name in each of `headers.reject`, `remove` and `allow` (SEC-021)
+  - A file that writes every limit and timeout at its default starts. Each start logs a warning that limits and timeouts are not enforced
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -290,6 +303,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `X-Real-IP` and every `X-Consumer-*` header from the client do not reach the upstream, also with `_` for `-`
   - SEC-014: when the client names a gateway-set header in `Connection`, an HTTP/1.1 upstream gets the gateway's value or the request gets 400
   - The `Host` sent upstream equals the host used for routing
+  - `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Proxy` from the client do not reach the upstream, in any letter case and with `_` for `-` (SEC-018)
+  - Names in `headers.reject` give 400, and names in `headers.remove` do not reach the upstream. The start check of IGW-006 for `headers` is removed
 - **Security impact:** Identity spoofing, path override
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -307,6 +322,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Upstream certificates are verified: a wrong name, an unknown CA and an expired certificate each give 502 and the upstream sees no request
   - With `ca_file`, a certificate from a system CA is refused
   - SEC-014 holds for HTTP/2 upstreams
+  - `/%61dmin?x=%2e` reaches HTTP/1.1 and HTTP/2 upstreams as `/admin?x=%2e`, from HTTP/1.1 and HTTP/2 clients
+  - Every header criterion of IGW-013 also holds for an HTTP/2 upstream
+  - An unreadable or invalid `ca_file` stops the start. The start check of IGW-006 for upstream `tls` is removed; `upgrade = true` still stops the start
 - **Security impact:** Interception of upstream traffic
 - **Performance impact:** Connection reuse decides the cost of TLS
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -335,16 +353,20 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 ### IGW-016: Limits, timeouts and shutdown
 
-- **Description:** Enforce the configured limits and timeouts. Two gaps in Pingora 0.9.1 need a probe first: `set_read_timeout` does nothing for HTTP/2, and the first request head is read with a fixed 60 seconds per read before any filter runs.
+- **Description:** Enforce the configured limits and timeouts. Two gaps in Pingora 0.9.1 need a probe first: `set_read_timeout` does nothing for HTTP/2, and the first request head is read with a fixed 60 seconds per read before any filter runs. Pingora 0.9.1 has no total request timeout either; probe how to enforce one first.
 - **Priority:** P1
 - **Dependencies:** IGW-015
 - **Assigned agent:** rust-backend
 - **Acceptance criteria:**
-  - Header, body and time limits come from configuration and are enforced for HTTP/1.1 and HTTP/2, the body limit also for chunked bodies
+  - Header, body and time limits, including `request_total_ms`, come from configuration and are enforced for HTTP/1.1 and HTTP/2, the body limit also for chunked bodies
   - In-flight requests finish on SIGTERM within the configured time
   - ADR-0005: the client read timeout is set for every request
   - A stalled HTTP/2 upload ends within the client read timeout
   - A client that sends its request head one byte at a time cannot hold a connection longer than a documented limit
+  - With `request_total_ms = 1000` and the other timeouts at their defaults, each of these ends within 2 seconds for HTTP/1.1 and HTTP/2 clients and upstreams, and the upstream connection or stream is cancelled: a silent upstream; an upstream that sends one byte every 100 ms; a client that uploads one byte every 100 ms; a client that stops reading the response
+  - When the total time ends before a response header was sent, the client gets 504. After that, an HTTP/1.1 connection closes without a valid end of the body, and an HTTP/2 stream is reset
+  - The total time starts again for each request on a reused connection, and idle time between requests does not count
+  - The start check of IGW-006 for `limits` and `timeouts` and its warning are removed
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -363,9 +385,28 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
   - ADR-0005: a WebSocket tunnel carries data both ways with the response-complete module active
   - ADR-0005: a tunnel uses `upgrade_idle_ms` for reads from client and upstream; a WebSocket client that is silent for longer than the normal timeout stays connected
+  - A tunnel lives longer than `request_total_ms`; a handshake without an answer ends at it
+  - The start check of IGW-006 for `upgrade` is removed
 - **Security impact:** Hidden requests behind a refused upgrade
 - **Performance impact:** Long-lived connections
 - **Test requirements:** Integration tests with real sockets and a recording upstream
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-018: Trusted proxies
+
+- **Description:** Accept client address headers only from configured proxy networks. Spec section 3.1; until then the gateway always uses the address of the connection.
+- **Priority:** P2
+- **Dependencies:** IGW-013
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - A client address header from an address outside the configured networks has no effect
+  - From a trusted proxy, the client address is the last entry not added by a trusted proxy
+  - The default is to trust nobody
+- **Security impact:** Spoofed client addresses would bypass IP rules
+- **Performance impact:** On the request path
+- **Test requirements:** Integration tests with real sockets
 - **Status:** TODO
 - **Evidence:** none
 - **Verified by:** pending
