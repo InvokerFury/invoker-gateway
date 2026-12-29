@@ -23,7 +23,7 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-017 | low | Two forms of IPv4 inside IPv6 are accepted | IGW-005 | closed at 6cc1f26 |
 | SEC-018 | medium | `True-Client-IP`, `Client-IP`, `Proxy` and similar headers from the client are forwarded | IGW-005, for IGW-013 | closed at 6cc1f26, rules only |
 | SEC-019 | low | `allow` accepts protected header names written with `.` or another special character | IGW-005 | closed at 6cc1f26 |
-| SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | open, waits for the owner's decision |
+| SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | accepted by the owner on 2026-12-29, until Phase 7 or reload while serving |
 | SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | closed at 6cc1f26, design only, rest moved to SEC-023 |
 | SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | closed at afa16e9 |
 | SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | closed at 6eb6bfb, design only |

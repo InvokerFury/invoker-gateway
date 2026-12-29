@@ -137,8 +137,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit and property tests with valid and invalid files
-- **Status:** REVIEW
-- **Evidence:** Branch `feat/igw-005-impl`, code at afa16e9. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS; SEC-020 low waits for the owner), code review twice
+- **Status:** DONE
+- **Evidence:** Branch `feat/igw-005-impl`, code at afa16e9. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS; SEC-020 accepted by the owner on 2026-12-29), code review twice
 - **Verified by:** qa and security
 
 ### IGW-006: Proxy skeleton and routing
@@ -163,7 +163,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 
