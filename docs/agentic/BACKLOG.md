@@ -98,6 +98,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Two routes on one host whose paths differ only in case or a trailing slash are rejected, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are accepted
   - With prefix `/` and exact `/admin/`, the lookup returns no route for `/admin`, `/Admin/` and `/admin.json`
   - With prefix `/` and exact `/`, `/orders` selects the prefix route
+  - Routes have an upgrade setting that is off by default
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit tests with valid and invalid files
@@ -130,6 +131,11 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
   - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
   - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
+  - ADR-0005: when the upstream answers before the request body ends (`Content-Length` body, chunked body, 204, 304, `Content-Length: 0`, `HEAD`), the client gets the whole response, no byte sent afterwards reaches the upstream and the connection closes, within the configured time if the client sends nothing more
+  - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors. A `Content-Length` request whose body was fully read keeps its connection reusable
+  - SEC-014: when the client names a gateway-set identity or forwarding header in `Connection`, the upstream gets the gateway's value or the request gets 400, with HTTP/1.1 and HTTP/2 upstreams
+  - ADR-0005: on a route without upgrades the upstream receives no `Upgrade` header, an ordinary body still arrives, and a 101 from the upstream gives the client 502
+  - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -184,6 +190,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - Every case of ADR-0005 is a test, including HTTP/1.0 with `Transfer-Encoding` and HTTP/2 bodies that do not match `content-length`
   - A request hidden behind an ambiguous body never produces a second upstream request, whether it arrives in the same write or later
   - `to_h1_raw()` still returns the original head bytes; the suite fails if Pingora changes this
+  - The early-response, silent-client, `Connection` and upgrade cases of IGW-006 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -224,8 +231,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The contract says how an exception to a deny matches, and `/Public` does not pass an exception for `/public`
   - `Script-Name`, `Path-Info`, `Remote-User` and headers with `_` in their name are covered by the ingress rule
   - The ignored SEC-008 test in `tests/security` passes against the revised contract
-  - Every non-ASCII Unicode character is tested inside, first and last in a segment; `parse` rejects exactly the 103 characters of rule 27 as `LookalikeCharacter` when they stand inside a segment
-  - For every accepted character, the output of `iconv -t ASCII//TRANSLIT` in `C.UTF-8` and NFKC contain no `/`, `\`, `%`, `;` or `#`. A `?` appears only where glibc has no conversion
+  - Every non-ASCII Unicode character is tested inside, first and last in a segment; `parse` rejects exactly the 104 characters of rule 27 as `LookalikeCharacter` when they stand inside a segment
+  - For every accepted character, the output of `iconv -t ASCII//TRANSLIT` in the `C` and `C.UTF-8` locales and NFKC contain no `/`, `\`, `%`, `;` or `#`. A `?` appears only where glibc has no conversion
   - All segments of up to 5 parts, with one part per kind of converter output, are tested. No accepted one becomes `.` or `..` after `iconv`, after NFKC, or after deleting all non-ASCII characters
   - Every new example row is a unit test
   - The owner has decided on the `?` that glibc writes for characters it cannot convert

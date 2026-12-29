@@ -73,12 +73,14 @@ Rules 25 and 26 cover upstreams that decode a path and parse it again, or trim n
 
 Rules 27 and 28 cover upstreams that convert a path after their own checks, with NFKC or with glibc `iconv -t ASCII//TRANSLIT`.
 
-**Rule 27** rejects these 103 characters, 52 ranges:
+**Rule 27** rejects these 104 characters, 52 ranges:
 
 - NFKC form contains `.` `/` `\` `%` `;` `?` or `#`: U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+2101, U+2105, U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, U+FF3C, U+1F100.
-- glibc output contains one of these other than `.`: U+00BC to U+00BE, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, U+2189, U+2215, U+2216, U+2571, U+2572, U+27CB, U+27CD, U+29E3, U+29E5, U+29F5, U+29F8, U+29F9, U+33A7, U+33A8, U+33AE, U+33AF, U+33C6, U+33DE, U+33DF, U+1F494, U+1F609, U+1F60F, U+1F615, U+1F61C, U+1F63C.
+- glibc converts it to text with one of these other than `.`: U+00BC to U+00BF, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, U+2189, U+2215, U+2216, U+2571, U+2572, U+27CB, U+27CD, U+29E3, U+29E5, U+29F5, U+29F8, U+29F9, U+33A7, U+33A8, U+33AE, U+33AF, U+33C6, U+33DE, U+33DF, U+1F494, U+1F609, U+1F60F, U+1F615, U+1F61C, U+1F63C.
 
 **Rule 28** needs no list. glibc deletes 971 characters, not only invisible ones: most are combining accents, and some locales delete the Cyrillic letter U+042A. Rejecting default-ignorable or format characters would therefore miss `.` U+0301 `.`, and it would break ZWNJ in Persian, ZWJ in Indic scripts and emoji, and U+FE0F in emoji. A deleted character can only create a dot segment when nothing but dots is left, so the rule checks that. U+00B7 counts as a dot because glibc turns it into one.
+
+In rule 27, U+0374, U+0375 and U+0387 look harmless in most locales, but with `LC_ALL=C` glibc turns them into `#`, `` #` `` and `;`. Servers often run in that locale, so they stay on the list. The Catalan middle dot U+00B7 is a different character and stays allowed.
 
 ## Guarantees
 
@@ -113,10 +115,12 @@ Pingora's parse errors contain the target with its query and, for a malformed he
 Some servers take the path, user or method from a header, which bypasses a decision made on the request line. Names are compared without case and with `_` equal to `-`, because CGI-style servers treat them alike. The rules apply in this order:
 
 1. **Rejected with 400:** `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`. Removing them would run a different method than the client asked for.
-2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`. The gateway then sets its own forwarding headers.
+2. **Removed at ingress:** `Forwarded`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-Original-Path`, `X-Replaced-Path`, `Script-Name`, `Path-Info`, `Remote-User`. The gateway then sets its own forwarding headers, see below.
 3. **Also removed:** every other header whose name has a character besides letters, digits and `-`. This covers `SCRIPT_NAME` at gunicorn and any unknown header of that kind. nginx drops names with `_` by default too.
 
 Configuration can add names to 1 and 2, never remove them. It can allow a single name from 3, such as `api_key`, but not one that equals a name in 1 or 2 or a header the gateway sets itself.
+
+**Headers the gateway sets**, such as identity and forwarding headers, are set only in `upstream_request_filter`. Pingora removes every header the client names in `Connection`, and it does so after `request_filter` but before `upstream_request_filter`. A header set earlier can therefore be removed by the client (tested). For `Host`, `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`, Pingora answers 400 instead.
 
 ## Matching routes and policies (IGW-005, policy phase)
 
@@ -152,7 +156,7 @@ Route paths in configuration must already be canonical, otherwise validation fai
 | `;` | Matrix parameters, for example in JAX-RS | Low |
 | `%3F`, `%23` | Names or titles used as IDs, such as `C%23` | Medium |
 | Whitespace at the edge of a segment | Untrimmed names | Low |
-| Characters of rule 27, such as `…`, `½`, `÷`, full-width `？`, 😉 | Titles in paths, mostly Chinese and Japanese | Low for APIs, medium for content sites |
+| Characters of rule 27, such as `…`, `½`, `÷`, `¿`, full-width `？`, 😉 | Titles in paths, mostly Chinese and Japanese, and Spanish questions | Low for APIs, medium for content sites |
 | Segments of rule 28, such as `约翰·史密斯`, `東京.大阪` or `.é` | Foreign names in Chinese, names without any ASCII letter or digit but with a dot | Low for APIs, medium for Chinese content sites |
 | Headers with `_` or other unusual characters in the name | Clients that send `api_key` or `access_token` as a header; the upstream then sees no credential | Medium, fixed by allowing the name |
 | 404 for near matches | An upstream that serves `/orders.json` or `/v1.1` through a wider route while `/orders` or `/v1` has its own | Medium, fixed by adding a route |
@@ -171,16 +175,18 @@ These paths are accepted, and policy sees them as different from the plain path:
 
 - Whitespace inside a segment. An upstream that puts the decoded `/admin%20x` into a new request line could serve `/admin`.
 - Unicode equivalence beyond rules 27 and 28: `é` as one or two code points or as `e`, full-width letters (`/%EF%BD%81dmin`), case outside ASCII, and deleted characters inside a name (`/adm%E2%80%8Bin`) or as a whole segment (`/%E2%80%8B/admin`, which becomes `//admin`).
-- **Characters a converter replaces with `?`.** glibc does this for about 1.1 million code points, including all Chinese and Japanese characters. An upstream that converts the path to ASCII and then parses it again reads `/admin%E6%97%A5` as `/admin` with an empty query, and `/a/..%E6%97%A5x` as `/a/..`. No list of characters fixes this. Only rejecting all non-ASCII paths would.
+- **Characters a converter replaces with `?`.** glibc does this for about 1.1 million code points, including all Chinese and Japanese characters. An upstream that converts the path to ASCII and then parses it again reads `/admin%E6%97%A5` as `/admin` with an empty query, and `/a/..%E6%97%A5x` as `/a/..`. No list of characters fixes this. Only rejecting all non-ASCII paths would. Other converters that replace unknown characters with `?` do the same.
+- **Conversion to a character set other than ASCII.** Some turn a currency sign into `\`: glibc does it for `¥` in Shift_JIS and for `₩` in JOHAB, so `/a%C2%A5b` becomes `/a\b`.
 - Converters other than NFKC and glibc, such as Windows best-fit or Python `unidecode`.
 - Windows file name rules, such as trailing dots.
 - Method override through a `_method` form or query field, which Rack reads from the body.
 
 ## How this was checked
 
-- **Rule 27:** computed from the output of glibc 2.39 `iconv -f UTF-8 -t ASCII//TRANSLIT` for every non-ASCII Unicode character in all 352 locales that `localedef` could build, and from NFKC and NFKD with Unicode 15.1. A newer glibc or Unicode version needs a new run.
+- **Rule 27:** computed from the output of glibc 2.39 `iconv -f UTF-8 -t ASCII//TRANSLIT` for every non-ASCII Unicode character in all 352 locales that `localedef` could build and in the built-in `C` locale, and from NFKC and NFKD with Unicode 15.1. A newer glibc or Unicode version needs a new run.
 - **Rule 28:** 1.1 million segments of up to 5 parts, one part for each kind of converter output, run through a throwaway model. The accepted ones were converted with `iconv` in 7 locales, with NFKC and NFKD, and by deleting all non-ASCII characters. None became a dot segment.
 - **Near match:** the same model, 26,508 pairs of rule and path.
-- **Pingora:** run against 0.9.1.
+- **Currency signs:** `iconv` from glibc 2.39.
+- **Pingora:** run against 0.9.1. The `Connection` rule is in `pingora-proxy` `src/proxy_common.rs` (`ConnectionNominations`).
 - **Headers:** read in the source of Symfony 3.4.0 (`X_ORIGINAL_URL`), Werkzeug (`X-Forwarded-Prefix`), Rack (`X-HTTP-Method-Override`, `_method`), gunicorn (`SCRIPT_NAME`, `PATH_INFO`, `REMOTE_USER`) and nginx (`underscores_in_headers`). The other header names are from memory.
 - **Not checked:** RFC statements, because the RFC site was unreachable.
