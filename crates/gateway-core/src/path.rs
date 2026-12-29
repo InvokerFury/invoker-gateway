@@ -44,7 +44,7 @@ impl<'a> CanonicalPath<'a> {
         while let Some(&byte) = path.get(at) {
             let mut width = 1; // input bytes read in this step
             if byte == b'/' {
-                segment.end_at_slash()?; // 22, 23, 26
+                segment.end_at_slash()?; // 22, 23, 28, 26
                 segment = Segment::default();
                 output.write(path, at, width, [byte]);
             } else if byte == b'%' {
@@ -80,7 +80,7 @@ impl<'a> CanonicalPath<'a> {
             }
             at += width;
         }
-        segment.end_at_path_end()?; // 23, 26
+        segment.end_at_path_end()?; // 23, 28, 26
         output.finish(path)
     }
 
@@ -207,6 +207,8 @@ fn decode_character(path: &[u8], at: usize) -> Result<char, PathRejection> {
 }
 
 /// Rule 27: characters that some upstreams turn into `.` `/` `\` `%` `;` `?` or `#`.
+///
+/// Both lists are in the order of the contract.
 fn is_lookalike(character: char) -> bool {
     matches!(
         character,
@@ -222,16 +224,32 @@ fn is_lookalike(character: char) -> bool {
             | '\u{FF03}' | '\u{FF05}' | '\u{FF0E}' | '\u{FF0F}'
             | '\u{FF1B}' | '\u{FF1F}' | '\u{FF3C}'
             | '\u{1F100}'
-            // Slash forms that glibc `iconv` converts.
-            | '\u{2044}' | '\u{2215}' | '\u{2216}'
+            // The output of glibc `iconv` contains one of them other than `.`.
+            | '\u{00BC}'..='\u{00BE}'
+            | '\u{00F7}'
+            | '\u{0374}' | '\u{0375}' | '\u{0387}'
+            | '\u{1364}' | '\u{1367}'
+            | '\u{2044}'
+            | '\u{2150}'..='\u{215F}'
+            | '\u{2189}' | '\u{2215}' | '\u{2216}'
+            | '\u{2571}' | '\u{2572}'
+            | '\u{27CB}' | '\u{27CD}'
+            | '\u{29E3}' | '\u{29E5}' | '\u{29F5}' | '\u{29F8}' | '\u{29F9}'
+            | '\u{33A7}' | '\u{33A8}' | '\u{33AE}' | '\u{33AF}'
+            | '\u{33C6}' | '\u{33DE}' | '\u{33DF}'
+            | '\u{1F494}' | '\u{1F609}' | '\u{1F60F}' | '\u{1F615}' | '\u{1F61C}' | '\u{1F63C}'
     )
 }
 
-/// What rules 22 to 24 and 26 need to know about the decoded segment read so far.
+/// What rules 22 to 24, 26 and 28 need to know about the decoded segment read so far.
 #[derive(Default)]
 struct Segment {
     characters: usize,
     dots: usize,
+    has_middle_dot: bool,
+    has_non_ascii: bool,
+    /// ASCII other than dots and spaces.
+    has_other_ascii: bool,
     starts_with_whitespace: bool,
     ends_with_whitespace: bool,
 }
@@ -244,7 +262,19 @@ impl Segment {
         }
         self.ends_with_whitespace = whitespace;
         self.characters += 1;
-        self.dots += usize::from(character == '.');
+        match character {
+            '.' => self.dots += 1,
+            ' ' => {}
+            _ if character.is_ascii() => self.has_other_ascii = true,
+            _ => self.has_non_ascii = true,
+        }
+        self.has_middle_dot |= character == '\u{00B7}';
+    }
+
+    /// Rule 28: only dots could remain once an upstream drops or converts non-ASCII characters.
+    fn could_become_dots(&self) -> bool {
+        let has_dot = self.dots > 0 || self.has_middle_dot;
+        has_dot && self.has_non_ascii && !self.has_other_ascii
     }
 
     fn end_at_slash(&self) -> Result<(), PathRejection> {
@@ -258,6 +288,9 @@ impl Segment {
     fn end_at_path_end(&self) -> Result<(), PathRejection> {
         if self.dots == self.characters && matches!(self.dots, 1 | 2) {
             return Err(PathRejection::DotSegment); // 23, 24
+        }
+        if self.could_become_dots() {
+            return Err(PathRejection::DotSegment); // 28, before 26
         }
         if self.starts_with_whitespace || self.ends_with_whitespace {
             return Err(PathRejection::SegmentWhitespace); // 26

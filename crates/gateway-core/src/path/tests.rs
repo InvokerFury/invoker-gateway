@@ -84,6 +84,16 @@ fn documented_examples() {
         (27, b"/a/%E2%80%A5/b", Err(LookalikeCharacter)),
         (27, b"/a%EF%BC%8Fadmin", Err(LookalikeCharacter)),
         (27, b"/a%E2%81%84b", Err(LookalikeCharacter)),
+        (27, b"/a%E2%A7%B8b", Err(LookalikeCharacter)),
+        (27, b"/a%C2%BC", Err(LookalikeCharacter)),
+        (28, b"/a/.%E2%80%8B./b", Err(DotSegment)),
+        (28, b"/a/.%CC%81./b", Err(DotSegment)),
+        (28, b"/a/%C2%B7%C2%B7/b", Err(DotSegment)),
+        (28, b"/.%C3%A9", Err(DotSegment)),
+        (28, b"/..%C2%A0", Err(DotSegment)),
+        (28, b"/col%C2%B7legi", Ok("/col%C2%B7legi")),
+        (28, b"/%E6%97%A5.pdf", Ok("/%E6%97%A5.pdf")),
+        (28, b"/%E2%9D%A4%EF%B8%8F", Ok("/%E2%9D%A4%EF%B8%8F")),
     ];
     for (rule, input, expected) in rows {
         let shown = String::from_utf8_lossy(input);
@@ -126,6 +136,13 @@ fn first_fault_wins() {
         (b"/%20%2F", EncodedSlash),
         (b"/%20/%zz", SegmentWhitespace),
         (b"/%20/..", SegmentWhitespace),
+        // At the end of a segment, 23 and 28 come before 26.
+        (b"/%20.%C3%A9", DotSegment),
+        (b"/.%20%C3%A9%20./%zz", DotSegment),
+        (b"/%C2%A0%C2%B7/", DotSegment),
+        (b"/.%20", SegmentWhitespace),
+        (b"/%C3%A9%20", SegmentWhitespace),
+        (b"/.%C3%A9%zz", InvalidPercentEncoding),
     ];
     for (input, expected) in rows {
         assert_eq!(
@@ -175,11 +192,15 @@ fn every_byte_raw_and_encoded() {
     }
 }
 
-/// Rule 27, copied from the contract.
+/// Rule 27, both lists copied from the contract.
 const LOOKALIKES: &str = "U+037E, U+2024 to U+2026, U+2047 to U+2049, U+2100, U+2101, U+2105, \
     U+2106, U+2488 to U+249B, U+33C2, U+33C7, U+33D8, U+FE14, U+FE16, U+FE19, U+FE30, U+FE52, \
     U+FE54, U+FE56, U+FE5F, U+FE68, U+FE6A, U+FF03, U+FF05, U+FF0E, U+FF0F, U+FF1B, U+FF1F, \
-    U+FF3C, U+1F100, U+2044, U+2215, U+2216";
+    U+FF3C, U+1F100, \
+    U+00BC to U+00BE, U+00F7, U+0374, U+0375, U+0387, U+1364, U+1367, U+2044, U+2150 to U+215F, \
+    U+2189, U+2215, U+2216, U+2571, U+2572, U+27CB, U+27CD, U+29E3, U+29E5, U+29F5, U+29F8, \
+    U+29F9, U+33A7, U+33A8, U+33AE, U+33AF, U+33C6, U+33DE, U+33DF, U+1F494, U+1F609, U+1F60F, \
+    U+1F615, U+1F61C, U+1F63C";
 
 /// Unicode `White_Space` above U+009F, and U+FEFF.
 const WHITESPACE: &str = "U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, \
@@ -196,11 +217,11 @@ fn characters(list: &str) -> Vec<char> {
         .collect()
 }
 
-/// Every non-ASCII character inside, at the start and at the end of a segment.
+/// Every non-ASCII character inside, first and last in a segment, alone, and next to dots.
 #[test]
 fn every_non_ascii_character() {
     let lookalikes = characters(LOOKALIKES);
-    assert_eq!(lookalikes.len(), 55);
+    assert_eq!(lookalikes.len(), 103);
     let whitespace = characters(WHITESPACE);
     for character in '\u{80}'..=char::MAX {
         let encoded: String = character
@@ -208,21 +229,25 @@ fn every_non_ascii_character() {
             .bytes()
             .map(|byte| format!("%{byte:02X}"))
             .collect();
-        let inside = format!("/a{encoded}b");
-        let edges = [format!("/{encoded}a"), format!("/a{encoded}/b")];
-        let fault = match character {
+        // 10 and 27 apply wherever the character stands.
+        let anywhere = match character {
             '\u{80}'..='\u{9F}' => Some(ControlCharacter),
             _ if lookalikes.contains(&character) => Some(LookalikeCharacter),
             _ => None,
         };
-        let expected = |path: &str, fault: Option<PathRejection>| match fault {
-            Some(fault) => Err(fault),
-            None => Ok(path.to_owned()),
-        };
-        assert_eq!(parse(inside.as_bytes()), expected(&inside, fault));
-        let fault = fault.or(whitespace.contains(&character).then_some(SegmentWhitespace));
-        for edge in edges {
-            assert_eq!(parse(edge.as_bytes()), expected(&edge, fault), "{edge}");
+        let edge = whitespace.contains(&character).then_some(SegmentWhitespace); // 26
+        let alone = (character == '\u{B7}').then_some(DotSegment); // 28
+        let rows = [
+            (format!("/a{encoded}b"), None),
+            (format!("/{encoded}a"), edge),
+            (format!("/a{encoded}/b"), edge),
+            (format!("/{encoded}"), alone.or(edge)),
+            (format!("/.{encoded}"), Some(DotSegment)),
+            (format!("/{encoded}../b"), Some(DotSegment)),
+        ];
+        for (path, fault) in rows {
+            let expected = anywhere.or(fault).map_or(Ok(path.clone()), Err);
+            assert_eq!(parse(path.as_bytes()), expected, "{path}");
         }
     }
 }
@@ -306,6 +331,14 @@ fn percent_decode(path: &[u8]) -> Vec<u8> {
     decoded
 }
 
+/// What rule 28 prevents: an upstream drops spaces and non-ASCII characters and reads U+00B7 as a
+/// dot, and only dots are left.
+fn only_dots_remain(segment: &str) -> bool {
+    let converted = segment.replace('\u{B7}', ".");
+    let mut rest = converted.chars().filter(|c| c.is_ascii() && *c != ' ');
+    rest.next() == Some('.') && rest.all(|c| c == '.')
+}
+
 fn assert_guarantees(input: &[u8]) {
     let Ok(path) = parse(input) else { return };
     // 1
@@ -334,6 +367,7 @@ fn assert_guarantees(input: &[u8]) {
     let whitespace = |c: char| c.is_whitespace() || c == '\u{FEFF}';
     for segment in segments {
         assert!(!segment.starts_with(whitespace) && !segment.ends_with(whitespace));
+        assert!(segment.is_ascii() || !only_dots_remain(segment));
     }
 }
 
@@ -378,6 +412,10 @@ fn mixed_path() -> impl Strategy<Value = Vec<u8>> {
         b"%EF%BB%BF",
         b"%ef%bc%8f",
         b"%E2%80%A5",
+        b"%C2%B7",
+        b"%E2%80%8B",
+        b"%CC%81",
+        b"%C2%BC",
         b"%C0%AF",
         b"%ED%A0%80",
         b"\xC3\xA9",
@@ -411,13 +449,13 @@ fn form() -> impl Strategy<Value = Form> {
     select(vec![Form::Raw, Form::Upper, Form::Lower])
 }
 
-/// Two encodings of the same bytes. With `legal`, each byte only gets forms that rules 6 to 27
+/// Two encodings of the same bytes. With `legal`, each byte only gets forms that rules 6 to 28
 /// accept, so both must be accepted.
 fn encoded_pair(legal: bool) -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     let segment = if legal {
-        "[a-zA-Z0-9~!@:+é日😀-]([a-zA-Z0-9~. é日]{0,6}[a-zA-Z0-9~!é日])?"
+        "[a-zA-Z0-9~!@:+-]([a-zA-Z0-9~. é日·]{0,6}[a-zA-Z0-9~!é日·])?|[é日😀]{1,3}"
     } else {
-        "[a-c./%;?#\\\\ é\u{85}\u{A0}\u{FF0F}\0]{0,4}"
+        "[a-c./%;?#\\\\ é\u{85}\u{A0}\u{B7}\u{FF0F}\0]{0,4}"
     };
     vec(segment, 1..5)
         .prop_flat_map(|segments| {

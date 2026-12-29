@@ -4,5 +4,7 @@ allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 disallowed-methods = [
     { path = "slice::split_at", reason = "panics out of range, use split_at_checked" },
+    { path = "slice::split_at_mut", reason = "panics out of range, use split_at_mut_checked" },
     { path = "str::split_at", reason = "panics out of range, use split_at_checked" },
+    { path = "str::split_at_mut", reason = "panics out of range, use split_at_mut_checked" },
 ]
