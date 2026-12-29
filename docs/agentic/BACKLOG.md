@@ -92,13 +92,14 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The same file always gives an identical snapshot
   - Secrets are references, never values, and `Debug` output contains none
   - A route path that is not canonical is rejected; the error shows the location and the canonical form, or the rejection reason
-  - Prefix `/admin` matches `/admin`, `/admin/` and `/admin/x`, but not `/administrator` or `/admin.json`. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/` itself, is rejected
+  - With only a prefix route, prefix `/admin` matches `/admin`, `/admin/` and `/admin/x`, but not `/administrator` or `/admin.json`. Exact `/admin` matches only `/admin`. A prefix ending in `/`, other than `/` itself, is rejected
   - The longest match wins, then exact over prefix, whatever the order in the file
   - With prefix `/` and exact `/admin`, the lookup returns no route for `/Admin`, `/admin/`, `/admin.json` and `/ADMIN.json/`, and returns `/` for `/administrator`
   - Two routes on one host whose paths differ only in case or a trailing slash are rejected, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are accepted
   - With prefix `/` and exact `/admin/`, the lookup returns no route for `/admin`, `/Admin/` and `/admin.json`
   - With prefix `/` and exact `/`, `/orders` selects the prefix route
   - Routes have an upgrade setting that is off by default
+  - With exact and prefix `/orders`, `/orders` selects the exact route, `/orders/x` the prefix route, and `/orders/` returns no route. With only prefix `/orders`, all three select it
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit tests with valid and invalid files
@@ -127,7 +128,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - No crate outside `gateway-proxy` receives a path other than as `CanonicalPath`, and `uri.path()` is not used for decisions
   - `SCRIPT_NAME`, `Script-Name`, `PATH_INFO`, `Path-Info`, `REMOTE_USER`, `Remote-User` and an unknown `X_Test` do not reach the upstream, in any letter case (SEC-009)
   - `api_key` reaches the upstream only when configuration allows that name. Allowing a name equal to a removed, rejected or gateway-set header, with `_` equal to `-`, fails validation
-  - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR
+  - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR in a header, in the path and in the query, `%0D` in the query without `%0A` after it. `/a?x=%0D%0Ay` is accepted
   - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
   - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
   - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
@@ -136,7 +137,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - SEC-014: when the client names a gateway-set identity or forwarding header in `Connection`, the upstream gets the gateway's value or the request gets 400, with HTTP/1.1 and HTTP/2 upstreams
   - ADR-0005: on a route without upgrades the upstream receives no `Upgrade` header, an ordinary body still arrives, and a 101 from the upstream gives the client 502
   - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
-  - ADR-0005: the rules above also hold when the upstream sends the last byte of its response alone
+  - ADR-0005: the early-response rules hold for HTTP/1.1 and HTTP/2 upstreams when the response ends on its header without `Content-Length`, ends with trailers (with and without `Content-Length`), ends with an empty body part, has all its `Content-Length` bytes but no end of stream yet, sends its last byte alone, ends when the upstream closes, or follows a 100 response; also for `HEAD`
+  - ADR-0005: a WebSocket tunnel still carries data both ways with the response-complete module active, and that module runs after every module that changes the response
+  - ADR-0005: the client read timeout comes from configuration and is set for every request; a client that goes silent after an early response is closed within it
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -190,8 +193,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The suite runs in CI and on each Pingora upgrade
   - Every case of ADR-0005 is a test, including HTTP/1.0 with `Transfer-Encoding` and HTTP/2 bodies that do not match `content-length`
   - A request hidden behind an ambiguous body never produces a second upstream request, whether it arrives in the same write or later
-  - `to_h1_raw()` still returns the original head bytes; the suite fails if Pingora changes this
-  - The early-response, silent-client, `Connection` and upgrade cases of IGW-006 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
+  - `to_h1_raw()` returns the header lines unchanged, and a raw CR in the request target appears as uppercase `%0D`; the suite fails if Pingora changes either
+  - The early-response (with both upstream protocols), silent-client, `Connection` and upgrade cases of IGW-006 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -208,7 +211,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - A deny condition on `/admin` also denies `/Admin`, `/admin/` and `/admin.json`, but not `/administrator`. A deny on prefix `/admin` also denies `/Admin/x`
   - An allow condition on `/admin` does not allow any of those variants
-  - Property: for any rules and path, changing ASCII case, adding or removing a trailing `/`, or adding `.json` never turns a deny into an allow, unless an allow or an exception matches the changed path exactly or by prefix
+  - Property, for each single condition that reduces access (a deny, an extra requirement, a negated condition in an allow): if it matches a canonical path, it also matches every canonical variant made by changing ASCII case, by adding or removing one trailing `/`, or by appending `.json` to a path that does not end in `/`. No other rule is considered
+  - Property, for the decision: if a deny condition matches the path and no exception of that same deny matches it exactly or by prefix, the result is deny, whatever allow rules exist
+  - With a deny on exact `/admin` and an allow on prefix `/`, `/Admin`, `/admin/` and `/admin.json` are denied
   - The policy engine takes a `CanonicalPath`, not a string
   - Every exact or prefix match is also a near match
   - A deny on exact `/admin/` also denies `/admin`, `/Admin` and `/admin.json`. A deny on prefix `/` denies every path

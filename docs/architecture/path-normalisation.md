@@ -141,10 +141,14 @@ Route paths in configuration must already be canonical, otherwise validation fai
 
 **Routes.** If a request nearly matches a route that would win over the selected one, the answer is 404. An operator who wants `/admin.json` served adds a route for it. Two routes on the same host whose paths differ only in case or a trailing slash are a configuration error, also when one is exact and the other a prefix. An exact and a prefix route with the identical path are allowed.
 
+With both exact `/orders` and prefix `/orders`, `/orders/x` selects the prefix route, but `/orders/` gives 404. This is deliberate: an upstream that ignores the slash would serve the page of the exact route under the rules of the prefix route. No extra route changes this. An operator who needs `/orders/` uses only the prefix route, which matches `/orders`, `/orders/` and everything below, and sets different rules for `/orders` with a policy.
+
 **Policies.** A path condition uses the near match where matching reduces access, and the exact or prefix match where matching gives access:
 
 - Near match: a deny, an extra requirement such as MFA, and a negated condition in an allow ("allow except `/admin`").
 - Exact or prefix match: an allow, and an exception to a deny. With "deny everything except `/public`", `/Public`, `/public/` and `/public.json` stay denied when the exception is exact.
+
+A deny that matches always wins over an allow. So with a deny on exact `/admin` and an allow on prefix `/`, `/Admin` is denied. Only an exception written in the deny itself can lift it.
 
 ## Legitimate traffic this breaks
 
@@ -159,6 +163,7 @@ Route paths in configuration must already be canonical, otherwise validation fai
 | Characters of rule 27, such as `…`, `½`, `÷`, `¿`, full-width `？`, 😉 | Titles in paths, mostly Chinese and Japanese, and Spanish questions | Low for APIs, medium for content sites |
 | Segments of rule 28, such as `约翰·史密斯`, `東京.大阪` or `.é` | Foreign names in Chinese, names without any ASCII letter or digit but with a dot | Low for APIs, medium for Chinese content sites |
 | Headers with `_` or other unusual characters in the name | Clients that send `api_key` or `access_token` as a header; the upstream then sees no credential | Medium, fixed by allowing the name |
+| 404 for `/orders/` when `/orders` has both an exact and a prefix route | Clients that add a trailing slash, and upstreams that redirect `/orders` to `/orders/` | Medium, fixed by using only the prefix route |
 | 404 for near matches | An upstream that serves `/orders.json` or `/v1.1` through a wider route while `/orders` or `/v1` has its own | Medium, fixed by adding a route |
 | Method override headers | Clients that tunnel `PUT` or `DELETE` through `POST` | Low |
 | `%25` | Names that contain a percent sign | Low |
@@ -174,6 +179,7 @@ There is no per-route exception in this version. If an API needs `%2F`, design a
 These paths are accepted, and policy sees them as different from the plain path:
 
 - Whitespace inside a segment. An upstream that puts the decoded `/admin%20x` into a new request line could serve `/admin`.
+- Whitespace that reaches the edge of a segment only after conversion. Rule 26 looks at the segment before conversion, so `/admin%20%E2%80%8B` is accepted, and glibc turns it into `/admin ` with a trailing space. An upstream must convert and then trim to serve `/admin`. The same upstream would already accept `/admin%E2%80%8B` as `/admin`, so this adds no new risk.
 - Unicode equivalence beyond rules 27 and 28: `é` as one or two code points or as `e`, full-width letters (`/%EF%BD%81dmin`), case outside ASCII, and deleted characters inside a name (`/adm%E2%80%8Bin`) or as a whole segment (`/%E2%80%8B/admin`, which becomes `//admin`).
 - **Characters a converter replaces with `?`.** glibc does this for about 1.1 million code points, including all Chinese and Japanese characters. An upstream that converts the path to ASCII and then parses it again reads `/admin%E6%97%A5` as `/admin` with an empty query, and `/a/..%E6%97%A5x` as `/a/..`. No list of characters fixes this. Only rejecting all non-ASCII paths would. Other converters that replace unknown characters with `?` do the same.
 - **Conversion to a character set other than ASCII.** Some turn a currency sign into `\`: glibc does it for `¥` in Shift_JIS and for `₩` in JOHAB, so `/a%C2%A5b` becomes `/a\b`.
