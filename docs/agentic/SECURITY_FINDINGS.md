@@ -27,6 +27,77 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | closed at 6cc1f26, design only, rest moved to SEC-023 |
 | SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | closed at afa16e9 |
 | SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | closed at 6eb6bfb, design only |
+| SEC-024 | medium | No task limits the number of connections, so idle clients can block all others once the build is exposed | IGW-016 | open |
+| SEC-025 | low | An upstream that is the gateway itself turns one request into an endless loop | IGW-006 | open |
+| SEC-026 | low | Several HTTP/2 `cookie` fields reach the HTTP/1.1 upstream as several headers | IGW-013 | open |
+| SEC-027 | low | HTTP/1.0 clients get chunked responses | IGW-009 | open |
+| SEC-028 | low | Response headers meant for one connection reach the client, and no task owns response headers | IGW-013 | open |
+| SEC-029 | low | A key file that everyone can read is accepted without a word, and no task covers it | IGW-006 | open |
+
+## IGW-006, commit 0b3767c, 2026-12-29
+
+No critical or high finding. **PASS** for trusted test traffic only. SEC-024 to SEC-029 are open. SEC-024 must be closed before the build faces untrusted traffic.
+
+Everything below ran against the real binary over sockets. The lasting tests are in `tests/security/tests/proxy.rs`. They build the gateway first. Four of them are ignored, one for each of SEC-025 to SEC-028, and fail today.
+
+What held under attack:
+
+- **Routing:** about 60 kinds of HTTP/1.1 request and 50 kinds of HTTP/2 request. The upstream always got the host and path that the router used, or nothing. The spelling of `Host` still goes upstream as sent (IGW-013).
+- **Hidden requests:** none reached the upstream, neither behind an ambiguous or chunked body, nor behind a body the gateway left unread, nor when `Connection` named `Content-Length`.
+- **HTTP/2 to HTTP/1.1:** line breaks, NUL, spaces and colons in names, values, method, path and authority were all refused.
+- **Mix-up between clients:** 12,000 requests from 48 clients at once, with bodies in random pieces, clients that gave up and upstreams that closed early. Nobody got the response of another client. Surplus bytes that an upstream sends together with its response are dropped. If a faulty upstream sends them later, they can still become the answer to the next request on that connection. That is a limit of reusing HTTP/1.1 connections, so upstreams must be trusted to send correct HTTP.
+- **Upgrades:** h2c and WebSocket stay off, and a 101 gives 502, also from an HTTP/1.0 response.
+- **TLS:** 1.0 and 1.1, weak ciphers and renegotiation by the client are refused. A key file without an end stops at 1 MiB.
+- **Output:** 60,000 broken HTTP/1.1 requests and 6000 connections with broken HTTP/2 frames gave no output and no crash, with `RUST_LOG=trace`. Start errors name neither the key nor its path.
+- **Start refusals:** found no file that avoids them. Closed or full output channels do not disturb the start.
+- **Dependencies:** `cargo audit` finds no vulnerability in 224 packages, and the 3 known warnings about unmaintained crates. All packages come from crates.io under permissive licences.
+
+Not tested: IPv6 listeners, because the test machine has no IPv6. Statements about RFCs and browsers are from memory.
+
+Covered by the restriction to trusted traffic and by a later task: identical `Content-Length` twice, `gzip, chunked` and bare LF are forwarded in clean form or as sent (IGW-012); heads up to about 1 MiB, so 100 connections held 100 MB (IGW-016); no time limit for connecting to an upstream (IGW-016); client identity headers (IGW-013).
+
+**Notes on later tasks:** everything that `proxy.md` defers to IGW-008, IGW-009 and IGW-012 to IGW-017 has a criterion there, with two small gaps. Only IGW-008 has a criterion to remove its entry from the start warning; IGW-012, IGW-013, IGW-015 and IGW-016 need one too. `proxy.md` promises 504 with IGW-016, but the criteria ask for it only at the end of the total time, not when connecting to or reading from the upstream takes too long.
+
+### SEC-024: no limit on connections (medium)
+
+- **Where:** `docs/agentic/BACKLOG.md`, IGW-016; `serve` in `crates/gateway-proxy/src/lib.rs`. `SPRINT.md` allows untrusted traffic after IGW-017, and no task before that limits connections.
+- **Exploit:** open connections and send nothing. With a limit of 100 file descriptors, 200 idle connections stopped the gateway from answering anyone. Common systems allow 1024. Timeouts alone do not help, because the client connects again.
+- **Also:** a connection that has served one HTTP/1.1 request has no time limit for the next request head: half a head was still accepted after 66 seconds. An idle HTTP/2 connection was still open after 75 seconds. IGW-016 describes only the first head.
+- **Fix:** add to IGW-016 a limit for client connections below the limit of file descriptors, with a reserve for upstream connections, and a documented limit for HTTP/2 streams (100 by default today). Test `client_keepalive_s` with an idle HTTP/2 connection and with half of a second request head.
+
+### SEC-025: the gateway as its own upstream (low)
+
+- **Where:** `run` in `crates/gateway-proxy/src/lib.rs`. `configuration.md` and the threat model list this as not checked.
+- **Exploit:** listener `0.0.0.0:8080` and upstream `127.0.0.1:8080` with `loopback` allowed. One `GET` used all 2000 file descriptors, and other clients then got 502. It is low because it needs a mistake in the file.
+- **Fix:** refuse to start when the upstream has the listener's port and either the same address or, for a listener on `0.0.0.0` or `[::]`, any address of the host. A loop over a second proxy needs a marker in the request, such as `Via`; give that to a later task.
+- **Test:** `sec_025_one_request_cannot_loop_through_the_gateway`.
+
+### SEC-026: several `cookie` fields (low)
+
+- **Where:** `upstream_request_filter` in `crates/gateway-proxy/src/proxy.rs`.
+- **Problem:** HTTP/2 clients may split cookies into several fields, and browsers do. RFC 9113 section 8.2.3 requires a proxy to join them with `; ` for HTTP/1.1. The upstream now gets several `Cookie` headers. A server that reads only the first or the last sees another session than a policy that reads all, or none.
+- **Fix:** join them in `upstream_request_filter`, best in IGW-013.
+- **Test:** `sec_026_cookie_fields_are_joined_for_http1`.
+
+### SEC-027: chunked responses for HTTP/1.0 (low)
+
+- **Where:** no code handles it; add it to IGW-009 or to the task for response headers.
+- **Problem:** RFC 9112 section 6.1 forbids `Transfer-Encoding` in a response to an HTTP/1.0 request. The gateway sends it, also with `Connection: keep-alive`. An old proxy in front can take chunk sizes for content, store them, or lose track of where the response ends.
+- **Fix:** answer HTTP/1.0 without chunks and close the connection, or refuse HTTP/1.0.
+- **Test:** `sec_027_an_http10_client_gets_no_chunks`.
+
+### SEC-028: response headers for one connection (low)
+
+- **Where:** `upstream_response_filter` in `crates/gateway-proxy/src/proxy.rs`; `proxy.md` says that rules for response headers are "a later task", but none exists.
+- **Problem:** `Keep-Alive`, `Upgrade`, `Proxy-Authenticate` and every header the upstream names in `Connection` reach the client. RFC 9110 section 7.6.1 requires a proxy to remove those named in `Connection`. `Server` with its version and `Alt-Svc`, which can send clients around the gateway, pass too. A 204 keeps its `Content-Length`.
+- **Fix:** remove them in `upstream_response_filter`, and create the task for the rest.
+- **Test:** `sec_028_response_headers_for_one_connection_are_removed`.
+
+### SEC-029: key file readable by everyone (low)
+
+- **Where:** `read` in `crates/gateway-proxy/src/tls.rs`; "Left out" in `proxy.md`.
+- **Exploit:** with mode 0666 on the key the gateway starts and says nothing. Any local user can copy the key or replace it.
+- **Fix:** warn at start when others can read or write the file, or refuse if they can write. If this is not wanted now, name a task for it. A key that is a named pipe also makes the start wait forever without a message; checking for a regular file solves that.
 
 ## IGW-005 final check, commit 6eb6bfb, 2026-12-29
 

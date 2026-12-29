@@ -2,6 +2,77 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2026-12-29: IGW-006
+
+- **Commit:** `0b3767c36e0dc5dd8b57397f9f64d647dbcde7aa` plus the new folder `crates/gateway-proxy/tests/blackbox/`, not yet committed
+- **Result:** FAIL, for one reason: a lost answer that is not explained, see "Open failure". Every other criterion passes.
+- **Environment:** Ubuntu 24.04.5, Linux 6.18.44, 4 cores, 15 GiB, rustc 1.100.1, OpenSSL 3.0.13, cargo-audit installed for this run. Debug build, run as root, loopback only.
+
+Commands:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked                               # once, at the end
+cargo test -p gateway-proxy --locked --test blackbox          # while working
+cargo audit
+python3 .claude/hooks/check_tasks.py
+```
+
+Counts: 238 passed, 0 failed, 3 ignored (converter tests of IGW-011, not run). `blackbox` has 62 of them, the implementer's `gateway` 38. fmt, clippy and the task check exit 0. `cargo audit`: 0 vulnerabilities in 224 packages, 3 unmaintained warnings (`chrono`, `derivative`, `unsafe-libyaml`).
+
+`blackbox` starts the real binary and has its own HTTP/1 client, HTTP/2 frame client, upstream and certificates.
+
+| Criterion | Result |
+|---|---|
+| Exit codes; SIGTERM and SIGINT within 2 seconds | PASS, also during an upload, a download nobody reads, half a request head, half a TLS handshake, open HTTP/2 streams and repeated signals |
+| No start with an invalid file, certificate or key; encrypted key without a prompt | PASS, also with an empty passphrase and on a terminal. A file without read permission was not tested, because the tests run as root; a missing file and a directory were |
+| TLS messages name the setting, not the path or content of the key | PASS |
+| Address in use or not local | PASS |
+| Each setting that is not enforced stops the start | PASS, every field one below and one above its default. The port was already taken, so the refusal comes before the bind |
+| Several of them are reported together | PASS |
+| Written defaults start, with the warning | PASS |
+| 404, 405 and `Allow` | PASS, 48 combinations of host, path and method give the same 404 apart from the date |
+| `Host` errors give 400 | PASS, 25 forms with HTTP/1.1 and 1.0; HTTP/2 |
+| Rejected paths | PASS, every example of the contract over HTTP/1.1 and HTTP/2 |
+| No upstream contact for these answers | PASS |
+| Canonical target, `?` kept | PASS, 27 targets over both protocols |
+| Case and port of the host | PASS |
+| `uri.authority()` only, no public Pingora type, `CanonicalPath` only | PASS, by reading the source |
+| Form of the gateway's own answers | PASS |
+| Nothing after a 404 to a `POST` is a request | PASS, also after 400 and 405, 8 kinds of body each |
+| Chunked request closes, `Content-Length` keeps the connection | First half PASS. Second half **NOT VERIFIED**: passes in every other test, but see "Open failure" |
+| h2c is off | PASS |
+| No `Upgrade` upstream, 101 gives 502 | PASS, 9 forms of `Upgrade`; HTTP/2 |
+| ALPN, TLS versions, chain | PASS. A client that can use TLS 1.1 gets the alert `protocol version` |
+| 502 for upstream failures | PASS, 14 broken answers |
+| A cut body is never complete | PASS |
+| At most one attempt | PASS, 6 methods, with a close, a reset and half an answer |
+| No output with `RUST_LOG=trace` | PASS, HTTP/1.1, TLS and HTTP/2 |
+| Defaults, `routes()`, `has_configured_headers()` | PASS |
+| Pin, no new dependency, audit | PASS |
+
+Also tested, without a criterion: requests sent byte by byte, 200 requests on one connection, `HEAD`, 204 and 304, 24 MiB in both directions, `Expect: 100-continue`, memory with peers that do not read, 32 clients at once with some leaving early, extra bytes after a response, running out of file descriptors, restart on the same port. No response reached another client.
+
+Tests can fail: 24 deliberate faults, one at a time in a scratch copy. 23 were caught. Removing `check_private_key` changes nothing that can be seen, because setting the key already fails if it does not fit.
+
+### Open failure
+
+`large_uploads_and_downloads_arrive_unchanged` failed 3 times in about 205 runs. The one message kept: after a complete `PUT` of 24 MiB with `Content-Length`, the connection closed without any answer. Expected: 200, or at least 502. It is not known whether it was plaintext or TLS. The other two came during the deliberate faults, in faults that do not touch this, and their message was not kept.
+
+It did not come back in 731 later runs, nor in about 10000 uploads of the same size from another client, over plaintext and TLS and under load. Ruled out: lack of memory (no process killed, no TCP abort for memory). A 502 lost because the upload was unread did not happen over plaintext, and was not tested over TLS. The client of that version reported a reset and a normal close in the same way, so a reset is possible. All three failures came before the port fix below, but 117 later runs with the old port code did not show them. So it can be the test, the machine or the gateway. The test now prints how the connection ended.
+
+A second cause of random failures was in the new tests and is fixed: another test could take the port before the gateway did. Since then 157 full runs passed. The implementer's tests passed 10 of 10 runs with 12 busy loops on 4 cores.
+
+### Questions for the architect
+
+1. A client that closes its sending side after a complete request, as `nc -N` does, gets no answer, not even 502: 0 of 80. To repeat: send `GET / HTTP/1.1` with a valid `Host`, call `shutdown(SHUT_WR)`, read. Pingora does this by default (`abort_on_close`). Is it wanted?
+2. Small parts of a response with `Content-Length` are held back, with the header, until about 1.5 KB are there or the response ends. A 4-byte body sent over 1.2 seconds arrived in one piece at the end. Is that acceptable for slow responses?
+3. A signal in the first 12 ms, before the handlers are installed, ends the process by the signal and not with code 0. SIGHUP, SIGQUIT and SIGUSR1 always do. The design names only SIGTERM and SIGINT.
+4. After `Expect: 100-continue`, if the upstream sends the 100 before the body, the answer has `Connection: close` although the request has `Content-Length`.
+
+VERDICT: FAIL
+
 ## 2026-12-29: IGW-005, final
 
 - **Commit:** `6eb6bfb5e445ca85123625616dadeeac4bba6af7` plus the updated `crates/gateway-config/tests/contract.rs`, not yet committed. The version of that file in the commit has the oracle of the first round and fails, so commit the update with it.

@@ -9,6 +9,7 @@ publish = false
 [dev-dependencies]
 gateway-config = { path = "../../crates/gateway-config" }
 gateway-core = { path = "../../crates/gateway-core" }
+openssl = "0.10.83"
 
 # Its own workspace, so the product lockfile and lints are not affected.
 [workspace]
