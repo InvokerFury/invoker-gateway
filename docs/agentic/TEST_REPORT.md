@@ -2,10 +2,11 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
-## 2026-12-29: IGW-011, parser part
+## 2026-12-29: IGW-011, parser part, second round
 
-- **Commit:** `f903efe325c62fe5a4f25e0a2a25bc610fe434f8` plus the updated `crates/gateway-core/tests/path_contract.rs`, not yet committed
-- **Result:** FAIL. One criterion fails (U+00BF), and one waits for the owner. The parser does what the contract says; the gap is in the contract's list.
+- **Commit:** `99d4aef1436418eb5162a096cbb59f4152fafe99` plus the updated `crates/gateway-core/tests/path_contract.rs`, not yet committed
+- **Result:** PASS for every parser criterion, on condition that the updated test file is committed. No open defects. The owner's decision on `?` (SEC-012) is still open, so the task is not complete.
+- **History:** the first round at `f903efe` failed because U+00BF `¿` was accepted although glibc has an explicit conversion of it to `?`. Rule 27, the parser, the unit test and the fuzz target now have it.
 - **Environment:** Linux 6.18 x86_64, 4 cores, rustc 1.100.1 (nightly-2026-12-20 for fuzzing only), glibc 2.39 `iconv` and `localedef`, Python with Unicode 15.1.
 - **Out of scope:** the matching and header criteria, which security checks.
 
@@ -16,7 +17,7 @@ Commands:
 cargo build --workspace --locked
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked                      # with the file: also twice in the worktree and once with --release
+cargo test --workspace --locked                      # with the file: also in the worktree, debug and --release
 cargo audit                                          # root, fuzz and tests/security lock files
 # converters: needs iconv, localedef with /usr/share/i18n/locales, python3; takes 2 seconds
 cargo test --release --locked -p gateway-core --test path_contract -- --ignored
@@ -24,34 +25,26 @@ cargo test --release --locked -p gateway-core --test path_contract -- --ignored
 cargo +nightly-2026-12-20 fuzz run parse_path -- -dict=fuzz/parse_path.dict -max_len=9000 -max_total_time=60
 ```
 
-Counts with the updated file: 13 unit tests and 13 QA tests passed, 0 failed, the same in all runs. 3 QA converter tests are ignored by default; run on request, 2 pass and 1 fails (defect 1). The commit alone fails `cargo test`: 5 of the 12 QA tests in it still follow the old contract. The other three gates pass without the updated file.
+Counts with the updated file: 13 unit tests and 13 QA tests passed, 0 failed, the same in all three runs. The 3 QA converter tests, ignored by default, pass on request. The commit alone fails `cargo test`, because its QA file still expects 103 characters (`every_unicode_scalar_encoded`). The other three gates pass without the updated file.
 
 | Parser criterion | Result |
 |---|---|
-| Every non-ASCII character inside, first and last; exactly the 103 characters of rule 27 give `LookalikeCharacter` inside a segment | PASS, also alone and next to dots. The list is read from the contract text |
-| `iconv` in `C.UTF-8` and NFKC give no `/` `\` `%` `;` `#` | PASS for all 1,111,801 accepted characters |
-| `?` only where glibc has no conversion | **FAIL**, U+00BF, see defect 1 |
-| All segments of up to 5 parts, one part per kind of converter output; none becomes `.` or `..` | PASS, 18 parts, about 2 million segments, 383,863 accepted, converted with real `iconv`, with NFKC and by deletion. A test checks that the parts cover every kind of output |
-| Every new example row is a unit test | PASS, 10 rows of rules 27 and 28 |
-| Owner has decided on the `?` | NOT VERIFIED, no decision is recorded in the repository |
+| Every non-ASCII character inside, first and last; exactly the 104 characters of rule 27 give `LookalikeCharacter` inside a segment | PASS, also alone and next to dots. The list is read from the contract text |
+| `iconv` in `C` and `C.UTF-8`, and NFKC, give no `/` `\` `%` `;` `#` | PASS for all 1,111,800 accepted characters |
+| `?` only where glibc has no conversion | PASS. `C.UTF-8`: recompiled with `~` for missing characters, no accepted character gives `?`. `C`: its built-in table has 6 entries that contain `?`, all in rule 27 |
+| All segments of up to 5 parts, one part per kind of converter output; none becomes `.` or `..` | PASS, 18 parts, about 2 million segments, 383,863 accepted, converted with `iconv` in both locales, with NFKC and by deletion |
+| Every new example row is a unit test | PASS, 10 rows of rules 27 and 28, no new rows since the first round |
+| Owner has decided on the `?` | NOT VERIFIED, SEC-012 says "open, owner decides" |
 
 Also checked:
 
-- The new order: rule 28 comes before rule 26.
-- Fuzzing: 881,385 runs without a crash, 42 dictionary entries. With rule 28 switched off it crashes within the 60 seconds.
-- A script outside the repository built all 352 locales. 345 of them transliterate, and no accepted character gives `/` `\` `%` `;` `#` in any of them. The other 7 (POSIX and Turkish-type locales) stop at a character they cannot convert; with `iconv -c` they give no structural character either. 971 characters are deleted in at least one locale, and U+00B7 is the only accepted character that becomes just a dot, both as the contract says.
-- Tests can fail: 12 deliberate faults, one at a time. The QA tests caught all 12, the unit tests 11. They missed a rule 28 that ignores segments with three or more dots. The two passing converter tests also go red when their rule is broken.
+- **U+0374, U+0375 and U+0387 belong in rule 27.** With `LC_ALL=C`, `iconv` turns them into `#`, `` #` `` and `;`. The note in the first round that they had no visible reason was wrong: that check used only compiled `*.UTF-8` locales, not the built-in `C` locale.
+- All 352 compiled locales again, with a script outside the repository: no accepted character gives a structural character in the 345 that transliterate.
+- The `C` table was read once with a small C program outside the repository, through `nl_langinfo` and the `_NL_CTYPE_TRANSLIT_*` items of `langinfo.h`. The tests do not repeat this step.
+- Fuzzing: 679,103 runs without a crash, 43 dictionary entries.
+- Tests can fail: 4 faults around the change (U+00BF, U+0374 or U+0387 accepted, U+00C0 rejected) each turned unit and QA tests red. For the three accepted ones a converter test also went red on `iconv` output alone. The 12 faults of the first round were not repeated.
 
-Defects:
-
-1. **U+00BF `¿` is accepted, but glibc has an explicit conversion of it to `?`** (low). It is in `translit_neutral`, which the `C` locale includes. Rule 27 claims to list every character whose glibc output contains `?`, so this one is missing. Effect: `/admin%C2%BF` becomes `/admin?`, the same risk as the 1.1 million characters without a conversion, which the contract lists as not covered.
-   - Reproduce: `printf '/admin\u00bf' | LC_ALL=C.UTF-8 iconv -f UTF-8 -t ASCII//TRANSLIT` prints `/admin?`. The ignored test `question_mark_only_without_a_conversion` shows it is a conversion: it compiles the locale with `~` for missing characters, and U+00BF still gives `?`.
-   - Fix: add U+00BF to rule 27 in the contract, the parser, the unit test and the fuzz target, and change 103 to 104 in the criterion. In a scratch clone, that parser change alone turns the test green. Then remove its "IGW-011" ignore reason.
-
-Notes:
-
-1. **Three entries of rule 27 have no visible reason.** U+0374, U+0375 and U+0387 gave no structural character in any of the 352 locales or in NFKC. They are rejected as the contract says, but U+0387 is Greek punctuation. The architect should confirm or remove them.
-2. **`tests/security` is behind the contract.** 3 of its tests against the parser fail because its oracle lacks rules 27 (new part) and 28. The SEC-008 test also still fails. Both belong to security.
+Note: `tests/security` still has 2 failing tests, `matches_oracle_for_every_character` and `matches_oracle_for_every_encoded_sequence`. Its look-alike list ends at U+00BE instead of U+00BF (`path_confusion.rs`, line 31). This belongs to security.
 
 ## 2026-12-28: IGW-002 and IGW-004
 

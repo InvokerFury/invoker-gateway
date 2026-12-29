@@ -136,6 +136,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - SEC-014: when the client names a gateway-set identity or forwarding header in `Connection`, the upstream gets the gateway's value or the request gets 400, with HTTP/1.1 and HTTP/2 upstreams
   - ADR-0005: on a route without upgrades the upstream receives no `Upgrade` header, an ordinary body still arrives, and a 101 from the upstream gives the client 502
   - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
+  - ADR-0005: the rules above also hold when the upstream sends the last byte of its response alone
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -158,7 +159,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Test requirements:** Raw-socket probe extended from the spike
 - **Status:** REVIEW
 - **Evidence:** `docs/architecture/adr/0005-ambiguous-framing.md`; every option run with raw sockets or ruled out from source
-- **Verified by:** pending
+- **Verified by:** security
 
 ### IGW-008: Structured logs and health endpoints
 
@@ -239,6 +240,6 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Prevents policy bypass in the router and policy engine
 - **Performance impact:** Small, in the rejection check
 - **Test requirements:** The model in `tests/security`, reviewed by security
-- **Status:** IN_PROGRESS
-- **Evidence:** none
-- **Verified by:** pending
+- **Status:** REVIEW
+- **Evidence:** Parser at 99d4aef, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 awaits the owner)
+- **Verified by:** qa and security

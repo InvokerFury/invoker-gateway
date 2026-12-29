@@ -28,7 +28,7 @@ fn decode(text: &[u8]) -> Option<Vec<u8>> {
 /// Rule 27, written from the contract as ranges.
 fn lookalike(c: char) -> bool {
     const RANGES: &[(u32, u32)] = &[
-        (0xBC, 0xBE),
+        (0xBC, 0xBF),
         (0xF7, 0xF7),
         (0x374, 0x375),
         (0x37E, 0x37E),
@@ -81,7 +81,7 @@ fn lookalike(c: char) -> bool {
         (0x1F61C, 0x1F61C),
         (0x1F63C, 0x1F63C),
     ];
-    debug_assert_eq!(RANGES.iter().map(|(a, b)| b - a + 1).sum::<u32>(), 103);
+    debug_assert_eq!(RANGES.iter().map(|(a, b)| b - a + 1).sum::<u32>(), 104);
     RANGES.iter().any(|&(a, b)| (a..=b).contains(&(c as u32)))
 }
 

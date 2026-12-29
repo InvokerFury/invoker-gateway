@@ -317,6 +317,7 @@ fn rule_table() {
         (b"/a%E2%81%84b", LookalikeCharacter),
         (b"/a%E2%A7%B8b", LookalikeCharacter),
         (b"/a%C2%BC", LookalikeCharacter),
+        (b"/a%C2%BF", LookalikeCharacter),
         (b"/a/.%E2%80%8B./b", DotSegment),
         (b"/a/.%CC%81./b", DotSegment),
         (b"/a/%C2%B7%C2%B7/b", DotSegment),
@@ -464,7 +465,7 @@ fn encode(text: &str) -> String {
 /// Every non-ASCII character inside, first, last and alone in a segment, and next to dots.
 #[test]
 fn every_unicode_scalar_encoded() {
-    assert_eq!(LOOKALIKES.len(), 103);
+    assert_eq!(LOOKALIKES.len(), 104);
     let mut inside = BTreeSet::new();
     for c in '\u{80}'..=char::MAX {
         let encoded = encode(c.encode_utf8(&mut [0; 4]));
@@ -571,6 +572,9 @@ fn convert<S: AsRef<str>>(items: &[S], command: &mut Command) -> Vec<String> {
     converted
 }
 
+/// The built-in `C` locale has its own table, different from `C.UTF-8`.
+const GLIBC_LOCALES: [&str; 2] = ["C", "C.UTF-8"];
+
 fn iconv(locale: &str) -> Command {
     let mut command = Command::new("iconv");
     command.args(["-f", "UTF-8", "-t", "ASCII//TRANSLIT"]);
@@ -596,9 +600,11 @@ fn accepted_characters() -> Vec<String> {
 }
 
 /// What matters about one converted character when a segment could become only dots.
-fn kind(converted: &str) -> &str {
+fn kind(converted: &str) -> &'static str {
     match converted {
-        "" | "." | "?" => converted,
+        "" => "",
+        "." => ".",
+        "?" => "?",
         text if text.trim_matches(' ').is_empty() => " ",
         text if text.chars().all(|c| ". ".contains(c)) => panic!("new kind {text:?}"),
         _ => "text",
@@ -609,34 +615,35 @@ fn kind(converted: &str) -> &str {
 #[ignore = "needs iconv and python3"]
 fn converters_write_no_structural_character() {
     let characters = accepted_characters();
-    assert_eq!(characters.len(), 0x11_0000 - 0x800 - 0xA0 - 103);
-    let glibc = convert(&characters, &mut iconv("C.UTF-8"));
+    assert_eq!(characters.len(), 0x11_0000 - 0x800 - 0xA0 - 104);
     let compatible = convert(&characters, &mut nfkc());
     let mut kinds = BTreeSet::new();
     let mut parts = BTreeSet::new();
-    for ((c, glibc), nfkc) in characters.iter().zip(&glibc).zip(&compatible) {
-        assert!(
-            !glibc.contains(['/', '\\', '%', ';', '#']),
-            "{c:?} {glibc:?}"
-        );
-        assert!(
-            !nfkc.contains(['/', '\\', '%', ';', '#', '?', '.']),
-            "{c:?} {nfkc:?}"
-        );
-        assert!(!glibc.contains('?') || glibc == "?", "{c:?} {glibc:?}");
-        let kind = (kind(glibc), kind(nfkc), c.chars().all(is_space));
-        kinds.insert(kind);
-        if PARTS.contains(&c.as_str()) {
-            parts.insert(kind);
+    for locale in GLIBC_LOCALES {
+        let glibc = convert(&characters, &mut iconv(locale));
+        for ((c, glibc), nfkc) in characters.iter().zip(&glibc).zip(&compatible) {
+            let structural = ['/', '\\', '%', ';', '#'];
+            assert!(!glibc.contains(structural), "{locale} {c:?} {glibc:?}");
+            assert!(!nfkc.contains(structural), "{c:?} {nfkc:?}");
+            assert!(!nfkc.contains(['?', '.']), "{c:?} {nfkc:?}");
+            assert!(
+                !glibc.contains('?') || glibc == "?",
+                "{locale} {c:?} {glibc:?}"
+            );
+            let kind = (locale, kind(glibc), kind(nfkc), c.chars().all(is_space));
+            kinds.insert(kind);
+            if PARTS.contains(&c.as_str()) {
+                parts.insert(kind);
+            }
         }
     }
     assert_eq!(kinds, parts, "PARTS has a character of every kind");
 }
 
-/// Compiles the `C` locale with `~` instead of `?` for characters without a conversion. What still
+/// Compiles the `C.UTF-8` locale with `~` instead of `?` for characters without a conversion. What still
 /// becomes `?` has an explicit conversion to it.
 #[test]
-#[ignore = "IGW-011: glibc converts U+00BF to `?`; needs iconv, localedef and locale sources"]
+#[ignore = "needs iconv, localedef and locale sources"]
 fn question_mark_only_without_a_conversion() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("qa-locale");
     std::fs::create_dir_all(&dir).unwrap();
@@ -662,7 +669,7 @@ fn question_mark_only_without_a_conversion() {
 fn converted_segments_are_never_dot_segments() {
     let accepted = accepted_segments();
     println!("{} accepted segments", accepted.len());
-    for command in [&mut iconv("C.UTF-8"), &mut nfkc()] {
+    for command in [&mut iconv("C"), &mut iconv("C.UTF-8"), &mut nfkc()] {
         for (text, converted) in accepted.iter().zip(convert(&accepted, command)) {
             assert!(!is_dots(&converted), "{text:?} became {converted:?}");
         }

@@ -16,9 +16,25 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-010 | low | Kept risk: whitespace inside a segment, and Unicode conversions beyond rule 27 | IGW-004 | accepted by the owner on 2026-12-29, except SEC-011 |
 | SEC-011 | medium | glibc `iconv` transliteration still turns accepted paths into `..` or `/`: it drops U+200B, U+2060 and U+FEFF, and maps characters such as U+29F8 to a slash. Found in code review | IGW-011 | closed at f903efe, rest moved to SEC-012 |
 | SEC-012 | low | Kept risk: converters write `?` for characters they cannot convert | IGW-011 | open, owner decides |
-| SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | open |
-| SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | open |
-| SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | open |
+| SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 99d4aef, design only |
+| SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | closed at 99d4aef, design only |
+| SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | closed at 99d4aef, design only |
+
+## Fourth review, commit 99d4aef, 2026-12-29
+
+No critical or high finding. Open: SEC-012 (low), which only needs the owner's decision.
+
+`cargo test --workspace` still **fails**: one test in `crates/gateway-core/tests/path_contract.rs` expects 103 characters in rule 27 instead of 104. The file belongs to qa.
+
+SEC-013 to SEC-015 are closed as design findings. The product code does not exist yet, so IGW-006 must prove each rule again. The design was checked with a throwaway Pingora 0.9.1 proxy that follows the ADR and a recording upstream. The same cases against a proxy without the rules failed, so the probe can detect the problem.
+
+- **SEC-013:** closed. For 9 kinds of early response and for `HEAD`, with `Content-Length` and chunked bodies, the client got the whole response, no late byte reached the upstream, and the connection closed. It closed after about 0.5 s when the client sent nothing more. This includes 304 and marking only while the body is open, which the ADR lists as not tested. Requests with a complete `Content-Length` body kept their connection.
+- **SEC-014:** closed. A header set in `upstream_request_filter` survived `Connection: X-Consumer-ID`, and a value sent by the client was replaced. `Connection: X-Forwarded-For` gave 400. Checked with an HTTP/1.1 upstream only.
+- **SEC-015:** closed. I agree that only routes with upgrades reject an upgrade request with a body. On other routes Pingora removes `Upgrade`, so the body is an ordinary body and no tunnel can start: the upstream saw no `Upgrade` header, and an unrequested 101 gave 502. This depends on `H1UpgradePolicy::Deny` being set for every such route, because Pingora's default is not `Deny`. IGW-006 tests it.
+- **SEC-012:** the two gaps in the contract text are fixed. I still agree with keeping the risk at low severity.
+- **U+00BF:** correct. The third review said no character was missing from rule 27. That was wrong: the check treated every single `?` as a failed conversion, and glibc converts U+00BF to `?` on purpose. With a different marker for failed conversions in the `C` locale, all 7 characters that glibc converts to text with `?` are in rule 27.
+
+**Note for IGW-006:** set the mark no later than the write of the last response byte. If the end of a `Content-Length` response is reported separately after its last byte, there is a short gap in which the old behaviour remains. Test it with an upstream that sends the last byte alone.
 
 ## Third review, IGW-011 and ADR-0005, commit f903efe, 2026-12-29
 
