@@ -36,6 +36,11 @@ const REMOVED: &[&str] = &[
     "Client-IP",
     "X-Client-IP",
     "X-Cluster-Client-IP",
+    "CF-Connecting-IP",
+    "CF-Connecting-IPv6",
+    "Fastly-Client-IP",
+    "X-Forwarded",
+    "Forwarded-For",
     "Proxy",
     "X-Consumer-ID",
     "X-Consumer-Groups",
@@ -162,7 +167,7 @@ fn built_in_names_can_be_repeated_where_that_has_the_effect_it_says() {
             let name = name.replace('-', separator);
             rejects(
                 &with(&format!("[headers]\nremove = [§'{name}']\n")),
-                &["always rejected with 400"],
+                &["can be read as, a method override header"],
             );
         }
     }

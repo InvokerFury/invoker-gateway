@@ -50,7 +50,8 @@ pub(super) fn headers(table: &schema::Headers, errors: &mut Errors<'_>) -> Heade
         let is_rejected = is_built_in_rejected(name, is_similar);
         let mut others = entries.iter().take(index);
         let error = if entry.list == List::Remove && is_rejected {
-            "this header is always rejected with 400, so it cannot be removed".to_owned()
+            "this is, or can be read as, a method override header, so it cannot be in `remove`"
+                .to_owned()
         } else if entry.list == List::Allow
             && (is_rejected || is_built_in_removed(name, is_similar))
         {

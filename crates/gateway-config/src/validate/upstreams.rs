@@ -176,6 +176,8 @@ const NOT_AN_UPSTREAM: &str = "this address cannot be an upstream";
 fn classify_v4(ip: Ipv4Addr) -> Result<Option<Class>, &'static str> {
     match ip.octets() {
         [169, 254, 169, 254]
+        // Google Kubernetes Engine.
+        | [169, 254, 169, 252]
         // AWS containers: ECS, then EKS.
         | [169, 254, 170, 2 | 23]
         // Azure, Alibaba, Oracle classic, Scaleway.

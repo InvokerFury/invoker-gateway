@@ -382,6 +382,8 @@ fn every_row_of_the_address_table() {
         ("169.254.42.41", LINK_LOCAL),
         ("169.254.42.42", METADATA),
         ("169.254.42.43", LINK_LOCAL),
+        ("169.254.169.251", LINK_LOCAL),
+        ("169.254.169.252", METADATA),
         ("169.254.169.253", LINK_LOCAL),
         ("169.254.169.254", METADATA),
         ("169.254.169.255", LINK_LOCAL),

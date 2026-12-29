@@ -19,6 +19,11 @@ const REMOVED: &[&str] = &[
     "Client-IP",
     "X-Client-IP",
     "X-Cluster-Client-IP",
+    "CF-Connecting-IP",
+    "CF-Connecting-IPv6",
+    "Fastly-Client-IP",
+    "X-Forwarded",
+    "Forwarded-For",
     // CGI programs see it as `HTTP_PROXY`.
     "Proxy",
 ];
