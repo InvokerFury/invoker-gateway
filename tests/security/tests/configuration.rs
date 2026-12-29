@@ -153,7 +153,6 @@ fn a_class_allows_only_itself() {
 
 /// SEC-016. Credential endpoints that need no exception, or only `link-local`.
 #[test]
-#[ignore = "open finding SEC-016"]
 fn sec_016_credential_endpoints_are_metadata() {
     for address in ["169.254.170.2:80", "169.254.170.23:80", "[fd00:ec2::23]:80"] {
         assert!(!accepts_address(address, EVERY_CLASS[0]), "{address}");
@@ -164,7 +163,6 @@ fn sec_016_credential_endpoints_are_metadata() {
 
 /// SEC-017. IPv4-translated (`::ffff:0:0:0/96`) and ISATAP addresses.
 #[test]
-#[ignore = "open finding SEC-017"]
 fn sec_017_other_ipv4_in_ipv6_forms() {
     for address in [
         "::ffff:0:169.254.169.254",
@@ -181,7 +179,6 @@ fn sec_017_other_ipv4_in_ipv6_forms() {
 
 /// SEC-018. The same kind of header as `X-Real-IP` and `Remote-User`.
 #[test]
-#[ignore = "open finding SEC-018"]
 fn sec_018_client_address_and_proxy_headers_are_removed() {
     let snapshot = with_headers("").unwrap();
     for name in [
@@ -197,7 +194,6 @@ fn sec_018_client_address_and_proxy_headers_are_removed() {
 
 /// SEC-019. CGI-style servers can turn every special character into `_`, not only `-`.
 #[test]
-#[ignore = "open finding SEC-019"]
 fn sec_019_other_separators_cannot_be_allowed() {
     for name in [
         "x.forwarded.for",
@@ -547,4 +543,164 @@ fn insecure_settings_need_an_explicit_choice() {
     }
     let secure = "address = '10.0.0.1:80', tls = { server_name = 'a.example' }";
     assert!(compile(valid.replace(upstream, secure).as_bytes()).is_ok());
+}
+
+/// SEC-022. The metadata server of GKE needs only `link-local`.
+#[test]
+#[ignore = "open finding SEC-022"]
+fn sec_022_gke_metadata_server_is_metadata() {
+    assert!(!accepts_address("169.254.169.252:988", EVERY_CLASS[2]));
+    assert!(accepts_address("169.254.169.252:988", EVERY_CLASS[3]));
+}
+
+/// The neighbours of the new addresses and forms keep their own class.
+#[test]
+fn new_address_rules_are_not_too_wide() {
+    for address in [
+        "[fd00:ec2::22]:80",
+        "[fd00:ec2::24]:80",
+        "[fd00:ec2:0:1::23]:80",
+        "[fd00:c1::a9fe:a9fd]:80",
+        "[fd00:42::43]:80",
+        "192.0.0.191:80",
+        "192.0.0.193:80",
+        "[2001:db8::100:5efe:a00:1]:80",
+        "[2001:db8::5eff:a00:1]:80",
+        "[2001:db8:0:5efe::1]:80",
+        "[0:0:0:1:ffff:0:a00:1]:80",
+    ] {
+        assert!(accepts_address(address, ""), "{address}");
+    }
+    for address in ["169.254.170.1:80", "169.254.170.24:80", "169.254.42.43:80"] {
+        assert!(!accepts_address(address, ""), "{address}");
+        assert!(accepts_address(address, EVERY_CLASS[2]), "{address}");
+    }
+    for prefix in ["2001:db8:1:2", "fd00:1:2:3", "2600:0:0:0", "0:0:0:0"] {
+        for id in ["0:5efe", "200:5efe"] {
+            for class in EVERY_CLASS {
+                let address = format!("[{prefix}:{id}:a9fe:a9fe]:80");
+                assert!(!accepts_address(&address, class), "{address} {class}");
+            }
+        }
+    }
+}
+
+/// Each separator that a token can have, in each place of a name.
+#[test]
+fn no_separator_makes_a_protected_name_acceptable() {
+    let protected = [
+        "X-Forwarded-For",
+        "X-Consumer-Id",
+        "X-Original-Url",
+        "X-Rewrite-Url",
+        "Script-Name",
+        "Remote-User",
+        "Path-Info",
+        "X-Real-Ip",
+        "True-Client-Ip",
+        "Client-Ip",
+        "X-Client-Ip",
+        "X-Cluster-Client-Ip",
+        "X-Http-Method",
+        "X-Method-Override",
+        "X-Envoy-Original-Path",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Keep-Alive",
+        "Proxy-Connection",
+    ];
+    for separator in "!#$%&+.^_`|~".chars() {
+        for name in protected {
+            for spelled in [
+                name.replace('-', &separator.to_string()),
+                name.replacen('-', &separator.to_string(), 1),
+            ] {
+                // Single quotes, so that TOML takes every character as it is.
+                let result = with_headers(&format!("allow = ['{spelled}']"));
+                assert!(result.is_err(), "{spelled}");
+            }
+        }
+    }
+}
+
+/// `allow` never lifts a name that `reject` or `remove` covers, in any order and spelling.
+#[test]
+fn configured_lists_cannot_contradict_each_other() {
+    for list in ["reject", "remove"] {
+        for listed in ["X-Internal-User", "x_internal_user", "X.Internal.User"] {
+            for allowed in ["x_internal_user", "X.INTERNAL.USER", "x~internal_user"] {
+                for lines in [
+                    format!("{list} = ['{listed}']\nallow = ['{allowed}']"),
+                    format!("allow = ['{allowed}']\n{list} = ['{listed}']"),
+                ] {
+                    assert!(with_headers(&lines).is_err(), "{lines}");
+                }
+            }
+        }
+    }
+    assert!(with_headers("reject = ['X-A']\nremove = ['x_a']").is_err());
+    assert!(with_headers("remove = ['X-Internal-*']").is_err());
+    let snapshot = with_headers("remove = ['X_Internal']\nreject = ['X-Forwarded-For']").unwrap();
+    for name in ["X-Internal", "x_internal", "x.internal"] {
+        assert_eq!(snapshot.header_action(name), HeaderAction::Remove, "{name}");
+    }
+    assert_eq!(
+        snapshot.header_action("x_forwarded-FOR"),
+        HeaderAction::Reject
+    );
+    assert_eq!(
+        snapshot.header_action("X-Forwarded-Host"),
+        HeaderAction::Remove
+    );
+}
+
+#[test]
+fn listener_ranges_and_the_total_time() {
+    let valid = file("10.0.0.1:80", "", ROUTE);
+    let listener =
+        |address: &str| compile(valid.replace("192.0.2.1:80", address).as_bytes()).is_ok();
+    for address in [
+        "224.0.0.1:80",
+        "240.0.0.1:80",
+        "255.255.255.255:80",
+        "[ff02::1]:80",
+        "[ffff::1]:80",
+        "[::ffff:224.0.0.1]:80",
+        "[::ffff:255.255.255.255]:80",
+        "0.0.0.0:0",
+        "[::1%1]:80",
+        "h:80",
+    ] {
+        assert!(!listener(address), "{address}");
+    }
+    for address in [
+        "0.0.0.0:80",
+        "[::]:80",
+        "127.0.0.1:80",
+        "223.255.255.255:80",
+    ] {
+        assert!(listener(address), "{address}");
+    }
+
+    let total = |value: &str| {
+        compile(format!("{valid}[timeouts]\nrequest_total_ms = {value}\n").as_bytes())
+            .map(|snapshot| snapshot.timeouts().request_total.as_millis())
+            .ok()
+    };
+    for value in [
+        "0",
+        "-1",
+        "999",
+        "86400001",
+        "1000.0",
+        "inf",
+        "'1000'",
+        "9223372036854775808",
+    ] {
+        assert_eq!(total(value), None, "{value}");
+    }
+    assert_eq!(total("1000"), Some(1000));
+    assert_eq!(total("86400000"), Some(86_400_000));
+    let default = compile(valid.as_bytes()).unwrap().timeouts().request_total;
+    assert_eq!(default.as_secs(), 300);
 }

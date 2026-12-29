@@ -2,6 +2,52 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2026-12-29: IGW-005, second round
+
+- **Commit:** `6cc1f2659b1e1d98ba918de464a2e3e05584f0d6` plus the updated `crates/gateway-config/tests/contract.rs`, not yet committed
+- **Result:** PASS, on condition that security removes the four `#[ignore]` attributes in `tests/security/tests/configuration.rs`. No product defects.
+- **Environment:** as in the first round.
+
+Commands:
+
+```sh
+cargo test --workspace --locked                      # once; contract.rs again after one more test was added
+cargo test --locked --manifest-path tests/security/Cargo.toml --test configuration -- --include-ignored
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo tree -p gateway-core -e normal --locked --offline
+cargo tree -p gateway-config -e normal --locked --offline
+cargo audit
+```
+
+Counts: the workspace run had 133 passed, 0 failed, 3 ignored (converter tests of IGW-011, not run). `contract.rs` had 44 tests in it and now has 45, all passing. `tests/security`, file `configuration.rs`: 13 passed. The other gates exit 0.
+
+| New or changed criterion | Result |
+|---|---|
+| `version = 2` with a syntax error or a duplicate key gives that error | PASS |
+| `server_name` with `_` in any label | PASS |
+| Built-in lists with the five new names | PASS |
+| Metadata table (SEC-016) | PASS, all 12 addresses with all 8 sets of classes, and with each single bit changed |
+| IPv4-translated and ISATAP (SEC-017) | PASS, also the groups next to `0:5efe` and `200:5efe` |
+| `allow` with other separators (SEC-019) | PASS, random mixes of `-` `_` `.` `~` `!` in every built-in name, for all three lists |
+| `*` in every list | PASS |
+| Names twice, position of the error | PASS, every pair of lists in both orders in the file |
+| Repeating a built-in name | PASS. For every accepted name `header_action` does what the file says |
+| `request_total_ms` | PASS |
+| Listener ranges | PASS, both ends and neighbours |
+| `0x400`, `1_024` | PASS, also binary, octal and `+1024` |
+| Array where a table is expected | PASS, all nine places, with the position |
+| Tests for SEC-016 to SEC-019 | PASS with `--include-ignored`. The `#[ignore]` attributes are still in this commit |
+
+The criteria of the first round were run again and pass. The five questions of the first round are decided in the design, and the code matches: `*` is rejected, repeated names are errors, a file that does not parse gives the syntax error, all integer spellings are accepted, and multicast listeners are rejected.
+
+Tests can fail: 24 deliberate faults in the changed code only, one at a time in a scratch copy. 23 were caught at once. The other ignored one group of `fd00:c1::a9fe:a9fe`; `single_addresses_are_exact` was added and catches it.
+
+Two notes for the architect, neither a defect:
+
+1. The code also rejects a listener on multicast or reserved IPv4 written as IPv6, such as `[::ffff:224.0.0.1]:80`. This is stricter than the design, which does not mention it. Found by reading the code, not covered by a QA test.
+2. `remove = ["x.http.method"]` is rejected with "this header is always rejected with 400". A request with that exact spelling is removed, not rejected. The strict comparison explains the error, but its text is not accurate for this spelling.
+
 ## 2026-12-29: IGW-005
 
 - **Commit:** `876c789918fdff85bd500b4ca96887570ce34b43` plus the new `crates/gateway-config/tests/contract.rs`, not yet committed

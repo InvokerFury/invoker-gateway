@@ -12,7 +12,7 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005) and the c
 | Encoded `?`, `#`, whitespace at a segment edge | Rejected by rules 25 and 26 | Verified |
 | Whitespace inside a segment | None, kept on purpose | SEC-010, accepted by the owner |
 | Case, trailing slash, suffix, prefix boundary | Near match in router and policy | Router verified, policy not built, tests in IGW-010 |
-| Path, method or identity replaced by a header | Rules in the snapshot; applied at ingress, not built | Rules verified except SEC-018 and SEC-019, tests in IGW-013 |
+| Path, method or identity replaced by a header | Rules in the snapshot; applied at ingress, not built | Rules verified, tests in IGW-013 and IGW-014. The list cannot be complete, operators add their own names |
 | Characters that converters turn into structural characters, or delete | Rejected by rules 27 and 28 | Verified for glibc 2.39 to ASCII and NFKC |
 | Characters that converters replace with `?` | None | SEC-012, accepted by the owner |
 | Other Unicode and legacy character set conversions | None | SEC-010, accepted by the owner |
@@ -37,12 +37,14 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005) and the c
 
 | Threat | Control | State |
 |---|---|---|
-| Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified, except SEC-016 and SEC-017 |
+| Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified, except SEC-022. The list of metadata addresses cannot be complete |
 | DNS answer changes after the check | No host names in the format | Verified; a check at connect time comes with DNS |
 | Author of an upstream also writes its exception | None, accepted while the operator owns the file | Must change before Phase 7 |
 | Upstream is the gateway itself | None, the design lists it as not checked | Open gap, availability only |
 | Request host and configured host are read differently | One parser for both, exact match, no default host | Verified for the parser, the `Host` sent upstream is tested in IGW-013 |
 | Request falls through to a weaker route | Near match gives 404, a wrong method gives 405 | Verified |
 | Secret in an error or in `Debug` | Values are not printed, secrets are references | Verified. Names, hosts and paths are printed after a character check |
-| Hostile file | 1 MiB limit, own thread with a large stack | Time verified, memory see SEC-020 |
-| Insecure setting nobody notices | `plaintext = true` is explicit, no switch for TLS verification | Verified for the file. Settings the proxy does not enforce yet, see SEC-021 |
+| Hostile file | 1 MiB limit, own thread with a large stack | Time verified. Memory: SEC-020, must be solved before Phase 7 or reload |
+| Insecure setting nobody notices | `plaintext = true` is explicit, no switch for TLS verification | Verified for the file |
+| Setting that the proxy does not enforce yet | It refuses to start, not built | Tests in IGW-006, see SEC-023 |
+| Request that never ends | `request_total_ms`, not built | Tests in IGW-016 |

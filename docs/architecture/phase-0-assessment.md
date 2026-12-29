@@ -88,7 +88,7 @@ WAF: Coraza is written in Go. The Rust crate `coraza` 0.1.0 is a community proje
 |---|---|---|
 | Path confusion bypasses policy | One canonical path for router, policy and upstream | IGW-004 |
 | Request smuggling | Reject ambiguous framing, raw-socket tests | IGW-007, IGW-009 |
-| Forged identity or client IP | Strip at ingress, explicit trusted-proxy CIDRs | IGW-013; CIDRs have no task yet |
+| Forged identity or client IP | Strip at ingress, explicit trusted-proxy CIDRs | IGW-013; CIDRs in IGW-018 |
 | Cross-tenant access | Tenant in every key and lookup | Phase 3 and 4 |
 | SSRF through upstream settings | Address checks at configuration time and at connect time | Phase 2 |
 | Forged or old configuration | Signed, versioned snapshots, no downgrade | Phase 8 |

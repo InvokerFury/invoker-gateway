@@ -118,7 +118,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - **Methods and upgrades.** A method the route does not list gives `MethodNotAllowed`, also when a wider route lists it. Without `methods`, exactly the seven defaults are accepted. `get`, `CONNECT`, `TRACE` and duplicates are rejected in the file
   - Two routes with the same path and different methods conflict
   - `upgrade` is off by default. `upgrade = true` is rejected without `GET` or with an `http2` upstream
-  - **Headers.** `header_action` gives the path contract's result for every name in its lists 1 to 3, in any letter case and with `_` for `-`, including `X-Consumer-ID`, `X-Real-IP`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Proxy` (SEC-018)
+  - **Headers.** `header_action` gives the path contract's result for every name in its lists 1 to 3, in any letter case and with `_` for `-`, including `X-Consumer-ID`, `X-Real-IP`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For` and `Proxy` (SEC-018)
   - `allow = ["api_key"]` forwards `api_key` and `API_KEY`; without it, `api_key` is removed. Rejected in `allow`: `X_Forwarded_For`, `SCRIPT_NAME`, `X_HTTP_Method`, `content_length`, `Api-Key`, and any name also in `remove` or `reject`
   - Configured names in `reject` and `remove` work. `Host`, `Content-Length` and the other structural names are rejected in every list
   - **Snapshot.** Compiling the same bytes twice, in one process and in two, gives equal snapshots with equal `Debug` output
@@ -159,7 +159,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - An invalid host gives 400, and so does HTTP/2 with differing `Host` and `:authority`
   - Every route uses `H1UpgradePolicy::Deny` until IGW-017
   - The gateway exits with an error that names the setting and the task, opens no port and contacts no upstream, for each of these alone: a route to an upstream with `tls` and `http1`; one with `tls` and `http2`; `upgrade = true`; each `limits` and `timeouts` field at a value other than its default; one name in each of `headers.reject`, `remove` and `allow` (SEC-021)
-  - A file that writes every limit and timeout at its default starts. Each start logs a warning that limits and timeouts are not enforced
+  - A file that writes every limit and timeout at its default starts. Each start logs a warning that the build is not safe for untrusted traffic and lists what is missing: limits, timeouts, the head check (IGW-012) and the header rules (IGW-013). Each task removes its own entry (SEC-023)
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -303,7 +303,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `X-Real-IP` and every `X-Consumer-*` header from the client do not reach the upstream, also with `_` for `-`
   - SEC-014: when the client names a gateway-set header in `Connection`, an HTTP/1.1 upstream gets the gateway's value or the request gets 400
   - The `Host` sent upstream equals the host used for routing
-  - `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Proxy` from the client do not reach the upstream, in any letter case and with `_` for `-` (SEC-018)
+  - `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For` and `Proxy` from the client do not reach the upstream, in any letter case and with `_` for `-` (SEC-018)
   - Names in `headers.reject` give 400, and names in `headers.remove` do not reach the upstream. The start check of IGW-006 for `headers` is removed
 - **Security impact:** Identity spoofing, path override
 - **Performance impact:** On the request path
@@ -366,7 +366,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - With `request_total_ms = 1000` and the other timeouts at their defaults, each of these ends within 2 seconds for HTTP/1.1 and HTTP/2 clients and upstreams, and the upstream connection or stream is cancelled: a silent upstream; an upstream that sends one byte every 100 ms; a client that uploads one byte every 100 ms; a client that stops reading the response
   - When the total time ends before a response header was sent, the client gets 504. After that, an HTTP/1.1 connection closes without a valid end of the body, and an HTTP/2 stream is reset
   - The total time starts again for each request on a reused connection, and idle time between requests does not count
-  - The start check of IGW-006 for `limits` and `timeouts` and its warning are removed
+  - Each `limits` and `timeouts` field has a test with a value other than its default, for HTTP/1.1 and HTTP/2 where it applies. The start check of IGW-006 is removed only for fields with such a test, and stays for `upgrade_idle_ms` (SEC-023)
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -386,7 +386,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: a WebSocket tunnel carries data both ways with the response-complete module active
   - ADR-0005: a tunnel uses `upgrade_idle_ms` for reads from client and upstream; a WebSocket client that is silent for longer than the normal timeout stays connected
   - A tunnel lives longer than `request_total_ms`; a handshake without an answer ends at it
-  - The start check of IGW-006 for `upgrade` is removed
+  - The start check of IGW-006 for `upgrade` and `upgrade_idle_ms` is removed
 - **Security impact:** Hidden requests behind a refused upgrade
 - **Performance impact:** Long-lived connections
 - **Test requirements:** Integration tests with real sockets and a recording upstream

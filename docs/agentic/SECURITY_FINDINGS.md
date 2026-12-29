@@ -19,16 +19,48 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 19fcac8, design only |
 | SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | closed at 99d4aef, design only |
 | SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | closed at 99d4aef, design only |
-| SEC-016 | medium | AWS credential endpoints are not in the class `metadata`; one needs no exception at all | IGW-005 | open |
-| SEC-017 | low | Two forms of IPv4 inside IPv6 are accepted | IGW-005 | open |
-| SEC-018 | medium | `True-Client-IP`, `Client-IP`, `Proxy` and similar headers from the client are forwarded | IGW-005, for IGW-013 | open |
-| SEC-019 | low | `allow` accepts protected header names written with `.` or another special character | IGW-005 | open |
-| SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | open |
-| SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | open |
+| SEC-016 | medium | AWS credential endpoints are not in the class `metadata`; one needs no exception at all | IGW-005 | closed at 6cc1f26, rest moved to SEC-022 |
+| SEC-017 | low | Two forms of IPv4 inside IPv6 are accepted | IGW-005 | closed at 6cc1f26 |
+| SEC-018 | medium | `True-Client-IP`, `Client-IP`, `Proxy` and similar headers from the client are forwarded | IGW-005, for IGW-013 | closed at 6cc1f26, rules only |
+| SEC-019 | low | `allow` accepts protected header names written with `.` or another special character | IGW-005 | closed at 6cc1f26 |
+| SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | open, waits for the owner's decision |
+| SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | closed at 6cc1f26, design only, rest moved to SEC-023 |
+| SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | open |
+| SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | open |
+
+## IGW-005 round 2, commit 6cc1f26, 2026-12-29
+
+No critical, high or medium finding is open. **PASS.** Open and low: SEC-020, SEC-022 and SEC-023. All gates pass, and the tests for SEC-016 to SEC-019 now run without `#[ignore]`.
+
+- **SEC-016:** closed. All listed addresses are `metadata`, and their neighbours keep their own class.
+- **SEC-017:** closed. Both forms are rejected with every class. Similar addresses that are not ISATAP or IPv4-translated are still accepted.
+- **SEC-018:** closed for the rules. Nothing applies them yet; IGW-013 and IGW-014 test that.
+- **SEC-019:** closed. 19 protected names with each of 12 separators are rejected in `allow`. `reject` and `remove` cannot be contradicted by `allow`, in any order or spelling.
+- **SEC-021:** closed as a design finding. Each refusal names the task that lifts it, and IGW-013, IGW-014 and IGW-017 lift theirs together with tests that the setting works. IGW-016 does so only in part, see SEC-023.
+- **Listener ranges and `request_total_ms`:** no gap found, also for multicast and broadcast written as IPv4-mapped IPv6.
+
+### SEC-020: still open (low)
+
+I agree with the architect: keep the 1 MiB limit for now. The operator owns the file, and a lower limit would not solve the problem. The trigger is right too: before a file comes from anyone else, or before reload, whichever is first. It is written only in `configuration.md`, so the later task can miss it. **Needed:** the trigger in `ROADMAP.md`, and written acceptance by the owner.
+
+### SEC-022: metadata server of GKE (low)
+
+- **Where:** `classify_v4` in `crates/gateway-config/src/validate/upstreams.rs`; metadata table in `docs/architecture/configuration.md`.
+- **Exploit:** `address = "169.254.169.252:988"` loads with `link-local` allowed. Google [names](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/authentication) this address and port for the GKE metadata server, which gives credentials to pods. It is low because it still needs an exception.
+- **Fix:** add `169.254.169.252` to `metadata` and to the table. Test: `sec_022_gke_metadata_server_is_metadata`, ignored until then.
+
+### SEC-023: lifting the refusal for limits and timeouts (low)
+
+- **Where:** `docs/agentic/BACKLOG.md`, IGW-006, IGW-016 and IGW-017; "Settings that are not enforced yet" in `configuration.md`.
+- **Problem:** IGW-016 removes the check for all limits and timeouts at once. One general criterion covers most of them, although Pingora ignores at least one timeout for HTTP/2. A field that has no effect could then load without an error. `upgrade_idle_ms` is only enforced by IGW-017. That does no harm while upgrades are refused.
+- **Also:** the start warning names limits and timeouts only. Until IGW-012 and IGW-013 are done, the built-in header rules and the framing check are missing too, and nothing tells the person who starts the gateway.
+- **Fix:** IGW-016 tests every field with a value other than its default, for HTTP/1.1 and HTTP/2 where it applies, and keeps the refusal for a field without such a test. IGW-017 lifts it for `upgrade_idle_ms`. The warning says that the build is not safe for untrusted traffic and lists what is missing.
+
+**Notes:** IGW-015 needs the client read timeout before IGW-016 enforces it, so it can only be tested at the default of 30 seconds. The Phase 0 assessment says that trusted proxies have no task yet, but IGW-018 exists.
 
 ## IGW-005, commit 876c789, 2026-12-29
 
-No critical or high finding. **PASS**, with SEC-016 to SEC-021 open. The tests for SEC-016 to SEC-019 are in `tests/security/tests/configuration.rs` and are ignored until the finding is fixed.
+No critical or high finding. **PASS**, with SEC-016 to SEC-021 open at this commit. The tests for SEC-016 to SEC-019 are in `tests/security/tests/configuration.rs`.
 
 What held under attack:
 

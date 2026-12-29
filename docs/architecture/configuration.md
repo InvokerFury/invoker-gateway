@@ -55,7 +55,7 @@ Unknown fields, duplicate keys and wrong types are errors everywhere. Numbers ar
 |---|---|---|---|
 | `version` | integer | required | Only `1`. Checked before all other content, so a newer file gives "unsupported version", not "unknown field". A syntax error or a duplicate key comes earlier, because the version cannot be read reliably from a file that does not parse |
 | `listeners` | tables | required | Exactly 1 for now. It is a list so that a second one does not change the format |
-| `listeners.address` | IP and port | required | IP literal, IPv6 in brackets without a zone. Rejected: port 0, `224.0.0.0/3` (multicast, reserved and broadcast) and `ff00::/8`. Any other address that the host does not have fails at start |
+| `listeners.address` | IP and port | required | IP literal, IPv6 in brackets without a zone. Rejected: port 0, `224.0.0.0/3` (multicast, reserved and broadcast), also written as `::ffff:0:0/96`, and `ff00::/8`. Any other address that the host does not have fails at start |
 | `listeners.tls.certificate` | file path | required in `tls` | See "File paths" below |
 | `listeners.tls.private_key` | secret reference | required in `tls` | A plain string is rejected |
 | `listeners.plaintext`, `upstreams.plaintext` | boolean | none | Exactly one of `tls` or `plaintext = true`. `false` is rejected |
@@ -122,6 +122,7 @@ The class `metadata` holds the addresses where cloud platforms hand out credenti
 | Azure | [`168.63.129.16`](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16), the platform's agent endpoint |
 | Alibaba | [`100.100.100.200`](https://alibabacloud.com/help/en/ecs/overview-of-ecs-instance-metadata) |
 | Oracle | [`fd00:c1::a9fe:a9fe`](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm), [`192.0.0.192`](https://docs.oracle.com/en/cloud/iaas/compute-iaas-cloud/stcsg/retrieving-instance-metadata.html) (classic) |
+| Google Kubernetes Engine | [`169.254.169.252`](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/authentication) |
 | Scaleway | [`169.254.42.42` and `fd00:42::42`](https://docs.cloud-init.io/en/26.1/reference/datasources/scaleway.html) |
 
 The list is not complete. Tencent documents only a host name, for example. An unlisted address in `169.254.0.0/16` still needs `link-local`, but one in a private range is accepted.
@@ -202,7 +203,7 @@ IGW-006 builds the proxy, and IGW-012 to IGW-017 add the rest. Until then `gatew
 | A value in `limits` or `timeouts` that differs from its default | IGW-016 |
 | A route with `upgrade = true` | IGW-017 |
 
-The snapshot does not record whether a value was written or is the default, so a written default is accepted. The defaults are not enforced either. So until IGW-016 every start logs a warning that limits and timeouts are not enforced. Each task removes its own row and check. `compile` accepts all of these settings, because the file is valid. An upstream that no route uses is not in the snapshot and is not checked here.
+The snapshot does not record whether a value was written or is the default, so a written default is accepted. The defaults are not enforced either. So every start logs a warning that this build is not safe for untrusted traffic, with a list of what is not enforced yet. Each task removes its own row and check. `compile` accepts all of these settings, because the file is valid. An upstream that no route uses is not in the snapshot and is not checked here.
 
 For this, IGW-006 adds `Snapshot::routes`, `Default` for `Limits` and `Timeouts`, and `Snapshot::has_configured_headers`, which IGW-013 removes again.
 
