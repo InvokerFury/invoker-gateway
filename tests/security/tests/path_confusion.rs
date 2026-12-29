@@ -350,6 +350,42 @@ fn sec_008_near_match_covers_every_match_and_variant() {
     assert!(!near_match("/", "/orders", true));
 }
 
+/// The first property of IGW-010, for every short path over a small alphabet.
+#[test]
+fn igw_010_near_match_survives_every_variant() {
+    let mut paths = vec![String::from("/")];
+    for length in 1..=5u32 {
+        for mut n in 0..5usize.pow(length) {
+            let mut path = String::from("/");
+            for _ in 0..length {
+                path.push(['a', 'B', '.', '/', '-'][n % 5]);
+                n /= 5;
+            }
+            paths.push(path);
+        }
+    }
+    let canonical = |path: &str| CanonicalPath::parse(path.as_bytes()).is_ok();
+    paths.retain(|path| canonical(path));
+    let mut checked = 0;
+    for rule in paths.iter().filter(|path| path.len() <= 4) {
+        for exact in [true, false] {
+            for path in paths.iter().filter(|path| near_match(rule, path, exact)) {
+                let mut variants =
+                    vec![path.to_lowercase(), path.to_uppercase(), format!("{path}/")];
+                variants.extend(path.strip_suffix('/').map(str::to_owned));
+                if !path.ends_with('/') {
+                    variants.push(format!("{path}.json"));
+                }
+                for variant in variants.iter().filter(|variant| canonical(variant)) {
+                    assert!(near_match(rule, variant, exact), "{rule} {path} {variant}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1000);
+}
+
 #[test]
 fn sec_011_converted_paths_have_no_hidden_dots_or_slashes() {
     let inputs = [

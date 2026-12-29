@@ -139,7 +139,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: on a route with upgrades, `Upgrade` with `Transfer-Encoding` or a `Content-Length` other than 0 gives 400, closes and never reaches the upstream; a normal WebSocket handshake works; `Upgrade: h2c` is not forwarded
   - ADR-0005: the early-response rules hold for HTTP/1.1 and HTTP/2 upstreams when the response ends on its header without `Content-Length`, ends with trailers (with and without `Content-Length`), ends with an empty body part, has all its `Content-Length` bytes but no end of stream yet, sends its last byte alone, ends when the upstream closes, or follows a 100 response; also for `HEAD`
   - ADR-0005: a WebSocket tunnel still carries data both ways with the response-complete module active, and that module runs after every module that changes the response
-  - ADR-0005: the client read timeout comes from configuration and is set for every request; a client that goes silent after an early response is closed within it
+  - ADR-0005: the client read timeout comes from configuration and is set for every request; a client that goes silent after an early response is closed within it. An upgraded connection gets its own, longer timeout, and a WebSocket client that is silent for longer than the normal timeout stays connected
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets
@@ -246,5 +246,5 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Performance impact:** Small, in the rejection check
 - **Test requirements:** The model in `tests/security`, reviewed by security
 - **Status:** REVIEW
-- **Evidence:** Parser at 99d4aef, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 awaits the owner)
+- **Evidence:** Parser at 99d4aef, contract at 19fcac8, `docs/agentic/TEST_REPORT.md` (technical criteria PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-012 awaits the owner)
 - **Verified by:** qa and security

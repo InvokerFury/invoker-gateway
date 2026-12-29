@@ -27,6 +27,6 @@ Covers path handling (IGW-004, IGW-011) and the framing design (ADR-0005). Other
 | Threat | Control | State |
 |---|---|---|
 | Conflicting or malformed length headers, bare LF or CR in the head | Check on the raw head, 400 and close | Probed, sufficient for the head |
-| Disagreement on where a chunked body ends | Close the connection after such a request, and stop reading the body when the response is complete | Probed with the ADR-0005 rules, tests in IGW-006 and IGW-009 |
+| Disagreement on where a chunked body ends | Close the connection after such a request, and stop reading the body when the response is complete | Probed with HTTP/1.1 and HTTP/2 upstreams, tests in IGW-006 and IGW-009 |
 | Client removes gateway headers through `Connection` | Set them in `upstream_request_filter` | Probed, test in IGW-006 |
 | Unchecked traffic in an upgraded connection | Upgrades are off unless the route enables them; no upgrade request with a body | Probed, tests in IGW-006 |

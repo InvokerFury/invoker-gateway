@@ -16,9 +16,23 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-010 | low | Kept risk: whitespace inside a segment, and Unicode conversions beyond rule 27 | IGW-004 | accepted by the owner on 2026-12-29, except SEC-011 |
 | SEC-011 | medium | glibc `iconv` transliteration still turns accepted paths into `..` or `/`: it drops U+200B, U+2060 and U+FEFF, and maps characters such as U+29F8 to a slash. Found in code review | IGW-011 | closed at f903efe, rest moved to SEC-012 |
 | SEC-012 | low | Kept risk: converters write `?` for characters they cannot convert | IGW-011 | open, owner decides |
-| SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 99d4aef, design only |
+| SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 19fcac8, design only |
 | SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | closed at 99d4aef, design only |
 | SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | closed at 99d4aef, design only |
+
+## Fifth review, commit 19fcac8, 2026-12-29
+
+No critical, high or new finding. Open: SEC-012 (low), which only needs the owner's decision. All gates pass.
+
+The fourth review closed SEC-013 too early. Its probe used only HTTP/1.1 upstreams, so it missed responses from an HTTP/2 upstream that end on the header or on trailers. Code review found this.
+
+- **SEC-013:** closed again, for the new mechanism with one `HttpModule`. A new probe, written from the ADR, ran 22 kinds of early response from HTTP/1.1 and HTTP/2 upstreams, including `HEAD`, each with a `Content-Length` and a chunked request. No late byte reached the upstream and every connection closed. With the module's error switched off, late bytes reached the upstream in all of them.
+- **Upgraded connection:** the module did not disturb a WebSocket tunnel. Data went both ways, also after 200,000 bytes.
+- **Bare CR:** a raw CR in the path, query, version, method separator or a header gave 400 and never reached the upstream, also with an empty line before the request. `%0D%0A` passes, `%0D` alone does not. Lowercase `%0d` passes, which is correct, because Pingora writes a raw CR in uppercase.
+- **IGW-010:** the first property holds in the model for all short paths over a small alphabet, see `igw_010_near_match_survives_every_variant`. The second property matches "deny beats allow".
+- **"Not covered", whitespace after conversion:** correct. glibc turns `/admin%20%E2%80%8B` into `/admin ` and `/admin%E2%80%8B` into `/admin`, so it adds no new risk to what the owner accepted in SEC-010.
+
+**Note for IGW-006, availability only:** the client read timeout also applies inside a WebSocket tunnel. With 0.7 s, a tunnel closed when the client was silent for longer, although nothing was wrong. Set a separate, longer timeout after a 101. Slow answers to complete requests were not affected.
 
 ## Fourth review, commit 99d4aef, 2026-12-29
 
