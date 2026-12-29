@@ -12,7 +12,7 @@ mod common;
 use std::time::Duration;
 
 use common::{ROUTE, UPSTREAM, invalid, rejects, replaced, valid, with, with_routes};
-use gateway_config::{Lookup, Protocol, Snapshot, Transport};
+use gateway_config::{Limits, Lookup, Protocol, Snapshot, Timeouts, Transport};
 use gateway_core::{CanonicalHost, CanonicalPath};
 
 /// Upstream lines after the name in place of the usual ones.
@@ -722,4 +722,42 @@ fn number_of_routes() {
         &source("").replace("[]", "§[]"),
         &["expected 1 to 10000 routes"],
     );
+}
+
+#[test]
+fn default_values_are_those_of_a_file_without_the_tables() {
+    let snapshot = valid(&with(""));
+    assert_eq!(snapshot.limits(), &Limits::default());
+    assert_eq!(snapshot.timeouts(), &Timeouts::default());
+}
+
+#[test]
+fn routes_are_listed_once_for_each_host() {
+    let route = |name: &str, hosts: &str, path: &str| {
+        format!(
+            "[[routes]]\nname = '{name}'\nhosts = [{hosts}]\nmatch = 'exact'\npath = '{path}'\nupstream = 'u'\n"
+        )
+    };
+    let routes =
+        route("one", "'b.example'", "/one") + &route("two", "'b.example', 'a.example'", "/2");
+    let snapshot = valid(&with_routes(&routes));
+    let names: Vec<_> = snapshot.routes().map(|route| route.name.as_str()).collect();
+    assert_eq!(names, ["two", "one", "two"]);
+}
+
+#[test]
+fn configured_headers_are_noticed_in_each_list() {
+    for (extra, expected) in [
+        ("", false),
+        ("[headers]\nreject = []\nremove = []\nallow = []\n", false),
+        ("[headers]\nreject = ['X-A']\n", true),
+        ("[headers]\nremove = ['X-A']\n", true),
+        ("[headers]\nallow = ['x_a']\n", true),
+    ] {
+        assert_eq!(
+            valid(&with(extra)).has_configured_headers(),
+            expected,
+            "{extra}"
+        );
+    }
 }

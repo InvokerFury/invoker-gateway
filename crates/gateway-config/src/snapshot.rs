@@ -37,6 +37,16 @@ impl Snapshot {
         self.headers.action(name)
     }
 
+    /// Whether the file adds a name to any of the header lists.
+    pub fn has_configured_headers(&self) -> bool {
+        self.headers != HeaderRules::default()
+    }
+
+    /// All routes, once for each of their hosts. The order does not depend on the file.
+    pub fn routes(&self) -> impl Iterator<Item = &Arc<Route>> {
+        self.router.routes()
+    }
+
     /// Finds the route of a request. Everything but [`Lookup::Route`] denies it.
     pub fn route(
         &self,
@@ -93,6 +103,17 @@ pub struct Limits {
     pub max_body_bytes: u64,
 }
 
+/// The values of a file without a `limits` table.
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_header_bytes: 32_768,
+            max_header_count: 100,
+            max_body_bytes: 10_485_760,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Timeouts {
@@ -108,6 +129,24 @@ pub struct Timeouts {
     pub request_total: Duration,
     pub upgrade_idle: Duration,
     pub shutdown: Duration,
+}
+
+/// The values of a file without a `timeouts` table.
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            client_read: Duration::from_secs(30),
+            client_write: Duration::from_secs(30),
+            client_keepalive: Duration::from_secs(60),
+            upstream_connect: Duration::from_secs(5),
+            upstream_read: Duration::from_secs(60),
+            upstream_write: Duration::from_secs(60),
+            upstream_idle: Duration::from_secs(60),
+            request_total: Duration::from_secs(300),
+            upgrade_idle: Duration::from_secs(3600),
+            shutdown: Duration::from_secs(30),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

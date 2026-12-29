@@ -40,6 +40,10 @@ impl Router {
         Self(hosts)
     }
 
+    pub(crate) fn routes(&self) -> impl Iterator<Item = &Arc<Route>> {
+        self.0.iter().flat_map(|(_, routes)| routes)
+    }
+
     pub(crate) fn lookup(
         &self,
         host: &CanonicalHost<'_>,

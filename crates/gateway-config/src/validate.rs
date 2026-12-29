@@ -5,6 +5,7 @@ mod headers;
 mod routes;
 mod upstreams;
 
+use std::fmt::Display;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -178,30 +179,81 @@ fn is_name(text: &str) -> bool {
 const NAME_RULE: &str = "expected a name: 1 to 63 of a-z, 0-9 and `-`, not starting with `-`";
 
 fn limits(table: schema::Limits, errors: &mut Errors<'_>) -> Limits {
-    let mut get = |value, default, bounds| integer(value, default, bounds, errors);
+    let default = Limits::default();
+    let mut size = |value, default, bounds| integer(value, bounds, errors).unwrap_or(default);
+    let max_header_bytes = size(
+        table.max_header_bytes,
+        default.max_header_bytes,
+        1024..=262_144,
+    );
+    let max_header_count = size(table.max_header_count, default.max_header_count, 1..=256);
     Limits {
-        max_header_bytes: size(get(table.max_header_bytes, 32_768, 1024..=262_144)),
-        max_header_count: size(get(table.max_header_count, 100, 1..=256)),
-        max_body_bytes: get(table.max_body_bytes, 10_485_760, 1..=1_099_511_627_776),
+        max_header_bytes,
+        max_header_count,
+        max_body_bytes: integer(table.max_body_bytes, 1..=1_099_511_627_776, errors)
+            .unwrap_or(default.max_body_bytes),
     }
 }
 
 fn timeouts(table: schema::Timeouts, errors: &mut Errors<'_>) -> Timeouts {
     let upgrade_idle_at = table.upgrade_idle_ms.as_ref().map_or(0, start);
-    let mut get = |value, default, bounds| integer(value, default, bounds, errors);
-    let millis = Duration::from_millis;
-    let seconds = Duration::from_secs;
+    let default = Timeouts::default();
+    let mut get = |value, unit: fn(u64) -> Duration, default, bounds| {
+        integer(value, bounds, errors).map_or(default, unit)
+    };
+    let ms = Duration::from_millis;
+    let s = Duration::from_secs;
     let timeouts = Timeouts {
-        client_read: millis(get(table.client_read_ms, 30_000, 100..=600_000)),
-        client_write: millis(get(table.client_write_ms, 30_000, 100..=600_000)),
-        client_keepalive: seconds(get(table.client_keepalive_s, 60, 1..=3600)),
-        upstream_connect: millis(get(table.upstream_connect_ms, 5000, 100..=60_000)),
-        upstream_read: millis(get(table.upstream_read_ms, 60_000, 100..=3_600_000)),
-        upstream_write: millis(get(table.upstream_write_ms, 60_000, 100..=3_600_000)),
-        upstream_idle: millis(get(table.upstream_idle_ms, 60_000, 100..=3_600_000)),
-        request_total: millis(get(table.request_total_ms, 300_000, 1000..=86_400_000)),
-        upgrade_idle: millis(get(table.upgrade_idle_ms, 3_600_000, 1000..=86_400_000)),
-        shutdown: seconds(get(table.shutdown_s, 30, 1..=3600)),
+        client_read: get(table.client_read_ms, ms, default.client_read, 100..=600_000),
+        client_write: get(
+            table.client_write_ms,
+            ms,
+            default.client_write,
+            100..=600_000,
+        ),
+        client_keepalive: get(
+            table.client_keepalive_s,
+            s,
+            default.client_keepalive,
+            1..=3600,
+        ),
+        upstream_connect: get(
+            table.upstream_connect_ms,
+            ms,
+            default.upstream_connect,
+            100..=60_000,
+        ),
+        upstream_read: get(
+            table.upstream_read_ms,
+            ms,
+            default.upstream_read,
+            100..=3_600_000,
+        ),
+        upstream_write: get(
+            table.upstream_write_ms,
+            ms,
+            default.upstream_write,
+            100..=3_600_000,
+        ),
+        upstream_idle: get(
+            table.upstream_idle_ms,
+            ms,
+            default.upstream_idle,
+            100..=3_600_000,
+        ),
+        request_total: get(
+            table.request_total_ms,
+            ms,
+            default.request_total,
+            1000..=86_400_000,
+        ),
+        upgrade_idle: get(
+            table.upgrade_idle_ms,
+            ms,
+            default.upgrade_idle,
+            1000..=86_400_000,
+        ),
+        shutdown: get(table.shutdown_s, s, default.shutdown, 1..=3600),
     };
     // Cannot happen with the default, which is above the highest `client_read_ms`.
     if timeouts.upgrade_idle < timeouts.client_read {
@@ -213,30 +265,22 @@ fn timeouts(table: schema::Timeouts, errors: &mut Errors<'_>) -> Timeouts {
     timeouts
 }
 
-/// Returns the default after an error, so that checks across fields do not report it again.
-fn integer(
+/// `None` if there is no value, and after an error. The caller then uses the default, so that
+/// checks across fields do not report the error again.
+fn integer<T: TryFrom<i64> + PartialOrd + Display>(
     value: Option<Spanned<i64>>,
-    default: u64,
-    bounds: RangeInclusive<u64>,
+    bounds: RangeInclusive<T>,
     errors: &mut Errors<'_>,
-) -> u64 {
-    let Some(value) = value else {
-        return default;
-    };
-    match u64::try_from(*value.get_ref()) {
-        Ok(number) if bounds.contains(&number) => number,
-        _ => {
-            let (min, max) = bounds.into_inner();
-            errors.push(
-                start(&value),
-                format!("expected a number from {min} to {max}"),
-            );
-            default
-        }
+) -> Option<T> {
+    let value = value?;
+    let number = T::try_from(*value.get_ref()).ok();
+    let number = number.filter(|number| bounds.contains(number));
+    if number.is_none() {
+        let (min, max) = bounds.into_inner();
+        errors.push(
+            start(&value),
+            format!("expected a number from {min} to {max}"),
+        );
     }
-}
-
-/// The bounds fit into `usize`. If they did not, a limit of 0 would deny everything.
-fn size(number: u64) -> usize {
-    usize::try_from(number).unwrap_or(0)
+    number
 }
