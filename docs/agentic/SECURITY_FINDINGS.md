@@ -19,6 +19,71 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-013 | medium | ADR-0005: closing after the response does not end a request body that is still open | IGW-007, for IGW-006 and IGW-009 | closed at 19fcac8, design only |
 | SEC-014 | medium | A client `Connection` header can remove headers the gateway sets early | IGW-006 | closed at 99d4aef, design only |
 | SEC-015 | low | ADR-0005 does not decide on `Upgrade` requests with a body | IGW-007, for IGW-006 | closed at 99d4aef, design only |
+| SEC-016 | medium | AWS credential endpoints are not in the class `metadata`; one needs no exception at all | IGW-005 | open |
+| SEC-017 | low | Two forms of IPv4 inside IPv6 are accepted | IGW-005 | open |
+| SEC-018 | medium | `True-Client-IP`, `Client-IP`, `Proxy` and similar headers from the client are forwarded | IGW-005, for IGW-013 | open |
+| SEC-019 | low | `allow` accepts protected header names written with `.` or another special character | IGW-005 | open |
+| SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | open |
+| SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | open |
+
+## IGW-005, commit 876c789, 2026-12-29
+
+No critical or high finding. **PASS**, with SEC-016 to SEC-021 open. The tests for SEC-016 to SEC-019 are in `tests/security/tests/configuration.rs` and are ignored until the finding is fixed.
+
+What held under attack:
+
+- **Upstream addresses:** the forms of IPv4 inside IPv6 that the design lists, other number formats, zones and wrong classes, except SEC-016 and SEC-017.
+- **Hosts:** 130,321 combinations of 19 pieces. Each accepted host is the text before the port in canonical form, so there is no second reading.
+- **Routes:** no spelling variant of a stricter route's path, and no other method, reached a wider route or another host.
+- **Headers:** 8 protected names in every mix of `-` and `_`. `allow` could not lift any of them.
+- **Secrets:** a secret in each quoted value of a valid file and next to 18 kinds of mistakes never appeared in `Display` or `Debug` of the error. Names, hosts and canonical paths that pass their character check are printed on purpose, so a secret pasted into one of those fields can appear.
+- **Hostile files:** files of 1 MiB aimed at quadratic checks took at most 0.7 s in a debug build.
+- **Insecure settings:** none is a default, and no setting turns TLS verification off.
+- **Dependencies:** `cargo audit` is clean. All new packages come from crates.io, under MIT or Apache-2.0, `unicode-ident` also under Unicode-3.0.
+
+### SEC-016: credential endpoints outside `metadata` (medium)
+
+- **Where:** `crates/gateway-config/src/validate/upstreams.rs`, `classify_v4` and `classify_v6`; address table in `docs/architecture/configuration.md`.
+- **Exploit:** `address = "[fd00:ec2::23]:80"` is accepted without any exception. `169.254.170.2` and `169.254.170.23` need only `link-local`, although the design says that this class does not open metadata. These addresses give out AWS credentials for ECS tasks and EKS pods. A route to one of them gives the credentials to clients that can also send what the endpoint asks for. Only someone who edits the file can do this, so it is not high.
+- **Fix:** put all three into `metadata`. Check the other providers too: `fd00:c1::a9fe:a9fe` (Oracle), `fd00:42::42` (Scaleway) and `192.0.0.192` (Oracle, old) are also accepted, but I know these only from memory.
+- **Sources:** [ECS](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html), [EKS](https://docs.aws.amazon.com/es_es/eks/latest/userguide/pod-id-agent-setup.md).
+
+### SEC-017: other forms of IPv4 inside IPv6 (low)
+
+- **Where:** `classify_v6` in the same file.
+- **Exploit:** `[::ffff:0:169.254.169.254]:80` (IPv4-translated, `::ffff:0:0:0/96`) and `[fd00::5efe:127.0.0.1]:80` (ISATAP) are accepted. They reach the IPv4 address only if the host or network translates such addresses, which is rare.
+- **Fix:** reject `::ffff:0:0:0/96`, and addresses whose fifth and sixth groups are `0:5efe` or `200:5efe`. Add both to the table.
+
+### SEC-018: client address and `Proxy` headers (medium)
+
+- **Where:** `REMOVED` in `crates/gateway-config/src/headers.rs`; rule 2 for headers in the path contract.
+- **Exploit:** send `True-Client-IP: 127.0.0.1`. The gateway removes `X-Real-IP` and `X-Forwarded-For`, but forwards this one, and the `RealIP` middleware of [chi](https://pkg.go.dev/github.com/go-chi/chi/v5/middleware) reads it first. Rails also [reads](https://rubydoc.info/docs/rails/7.2.2/ActionDispatch/RemoteIp/GetIp:calculate_ip) `Client-IP`. `Proxy` becomes `HTTP_PROXY` in CGI programs ([httpoxy](https://httpoxy.org/)).
+- **Fix:** add `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Proxy` to the built-in list and the contract. No list can hold every identity header, for example `X-Remote-User`, so tell operators to add the ones their upstream trusts to `remove`. Test the new names in IGW-013.
+
+### SEC-019: other separators in `allow` (low)
+
+- **Where:** `same_name` in `headers.rs` and its use in `headers()` in `validate.rs`.
+- **Exploit:** `allow = ["x.forwarded.for"]` loads, and the client's header is then forwarded. An upstream that turns every special character into `_` reads it as `X-Forwarded-For`. The operator must allow the name first. That some CGI servers do this is from memory.
+- **Fix:** when checking `allow`, treat every character other than a letter or digit as `-`. Do the same for the structural names, so that `content.length` is rejected.
+
+### SEC-020: memory while parsing (low)
+
+- **Where:** `MAX_FILE_LEN` in `crates/gateway-config/src/lib.rs`.
+- **Exploit:** a file within the 1 MiB limit reached a peak of about 600 MB, in debug and release builds. In a container with less memory the process is killed instead of reporting an error. The file belongs to the operator today, so the effect is small.
+- **Fix:** refuse such files before parsing, or use a lower size limit. Settle this before anyone else can supply or change the file (Phase 7), and before reload while running.
+
+### SEC-021: gaps after the split of IGW-006 (medium)
+
+I compared every criterion of the old IGW-006 with the new tasks. All moved except these:
+
+- **Settings without effect:** until IGW-014 to IGW-017 are done, `tls`, `ca_file`, `http2`, limits, timeouts and `upgrade` load, but no criterion says what the proxy does with them. It could send plaintext to an upstream configured with `tls`. **Fix:** IGW-006 refuses to start when the file asks for something it does not enforce yet, at least upstream `tls` and `http2`, and `upgrade`.
+- **Lost:** `/%61dmin?x=%2e` was to reach the upstream over HTTP/1.1 and HTTP/2. IGW-006 now covers HTTP/2 clients only. **Fix:** add the HTTP/2 upstream to IGW-014, together with the header rules of IGW-013.
+- **Exposure rule:** `SPRINT.md` allows untrusted traffic after IGW-017. IGW-008 (no secrets in logs, including Pingora's own messages) and IGW-009 (conformance suite) are not part of that rule. **Fix:** add both.
+- **Old references:** the path contract, ADR-0005 and the Phase 0 assessment still name IGW-006 for work that moved.
+
+The rule for path rewrites is not lost. It moved to `ROADMAP.md`, because the format has no rewrites.
+
+**Note for IGW-014:** `server_name` may contain `_`. Pingora then also accepts a certificate in which `_` in the first label is replaced by `-`. Either test this or reject `_` in `server_name`.
 
 ## Fifth review, commit 19fcac8, 2026-12-29
 

@@ -2,6 +2,77 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2026-12-29: IGW-005
+
+- **Commit:** `876c789918fdff85bd500b4ca96887570ce34b43` plus the new `crates/gateway-config/tests/contract.rs`, not yet committed
+- **Result:** PASS for every criterion. No product defects. Five questions for the architect, see below.
+- **Environment:** Linux 6.18 x86_64, 4 cores, rustc 1.100.1, debug build, cargo-audit from outside the repository.
+
+Commands:
+
+```sh
+cargo test -p gateway-config --test contract --locked --offline   # 3 times
+cargo test --workspace --locked                                   # once, at the end
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo tree -p gateway-core -e normal --locked --offline
+cargo tree -p gateway-config -e normal --locked --offline
+cargo audit
+```
+
+Counts for the workspace: 120 passed, 0 failed, 3 ignored (the converter tests of IGW-011, not run here). `gateway-config`: 49 tests of the implementer and 37 QA tests. `gateway-core`: 21 unit and 13 QA tests. The other gates exit 0.
+
+`contract.rs` has its own oracles for hosts, the address table, routing with conflicts, and header names.
+
+| Criterion | Result |
+|---|---|
+| Example loads; default, bounds and one step outside for each field | PASS. The example is loaded by the implementer's test. Also negative, wrapping, float, text and date values |
+| Unknown, duplicate, wrong type, missing: line and column, with CRLF, BOM, non-ASCII | PASS, at every level and in inline tables, dotted keys and lists |
+| `version = 2` with an unknown field; missing version | PASS, also when the version is the last line |
+| Independent errors, sorted by position | PASS, 5 errors with the tables in another order. Of 151 errors the first 100 in the file are reported |
+| Dangling upstream, duplicate names, `tls`/`plaintext` pair | PASS. Duplicate names by the implementer's tests and a probe |
+| `load`: 1 MiB, one byte more, invalid UTF-8 | PASS. `/dev/zero` returns, so the rest is not read |
+| 80 inline tables with 79-part keys on a 2 MiB stack; no panic | PASS, also 200 by 200, with `version = 2`, and 1,000,000 open brackets |
+| `compile` opens no file | PASS, with files that do not exist |
+| Secrets not in `Display` or `Debug` of errors | PASS, 35 files, through `compile` and `load` |
+| `Debug` of the snapshot hides the key path | PASS |
+| Address table, formats | PASS, both ends and neighbours of all 19 ranges and random addresses, each with all 8 sets of allowed classes. Zone `%0` is rejected too |
+| `169.254.169.254`, class that does not fit | PASS |
+| `server_name`, `http2` without `tls` | PASS |
+| Hosts: three spellings, in the file the error shows the form | PASS |
+| Rejected hosts, IPv6 form | PASS |
+| `CanonicalHost::parse` twice, never panics | PASS, equal to the oracle |
+| Routes of one host never returned for another | PASS |
+| Route path not canonical | PASS |
+| Prefix and exact `/admin`, prefix ending in `/` | PASS |
+| Longest wins, then exact; order in the file | PASS |
+| The four sets of near-match examples | PASS |
+| Exact `/a/` and `/a.` | PASS, also exact `/A/` and `/a.`, where the near match sorts first |
+| Conflicts name both lines; identical path and other hosts accepted | PASS, and random files are rejected exactly when the oracle finds a conflict |
+| Lookup equals a brute-force search | PASS |
+| Methods, defaults, `MethodNotAllowed` | PASS |
+| Same path with different methods conflicts | PASS |
+| `upgrade` | PASS |
+| `header_action`, built-in lists | PASS, every ASCII character inside a name |
+| `allow` | PASS |
+| `reject`, `remove`, structural names | PASS |
+| Same bytes, equal snapshots and `Debug` | PASS, in 16 threads and in two processes |
+| `cargo tree`, `cargo audit` | PASS |
+
+Tests can fail: 50 deliberate faults in a scratch copy, one at a time. `contract.rs` caught 49. It missed three more at first, and the cases for them were added. The one left prints `toml`'s own syntax message, which contained no value in any file tried.
+
+Also checked: under `ulimit -v 14000` the parser thread cannot start, and `compile` returns an error. Hostile files of 1 MiB took at most 0.4 seconds.
+
+Questions for the architect, where the design is silent:
+
+1. **`remove = ["X-Internal-*"]` is accepted, but `*` is only a character of the name.** `X-Internal-Foo` is still forwarded. `*` is legal in an HTTP token, but the design itself writes `X-Consumer-*`, so an operator can expect a wildcard and get no protection and no error. Suggestion: reject `*` in configured names.
+2. **Names that are already built in are accepted silently.** `remove = ["X-HTTP-Method"]` has no effect, the header still gives 400. `reject = ["X-Forwarded-For"]` works, and every request through a proxy then gets 400. The same name in `reject` and `remove`, or twice in one list, is accepted too.
+3. **`version = 2` with a syntax error or a duplicate key gives that error, not the version.** This follows from "file, size check, parse, version", but a file in a newer format could use newer TOML syntax.
+4. **Other integer spellings are accepted:** `version = 0x1`, `max_header_bytes = 0x400`, `1_0`. A leading zero is a syntax error.
+5. **A multicast listener address is accepted,** for example `224.0.0.1:80`. It would be noticed only when the gateway binds the port.
+
+Upstream failures, timeouts and cancellation do not apply: this crate makes no connections.
+
 ## 2026-12-29: IGW-011, parser part, second round
 
 - **Commit:** `99d4aef1436418eb5162a096cbb59f4152fafe99` plus the updated `crates/gateway-core/tests/path_contract.rs`, not yet committed
