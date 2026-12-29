@@ -1,9 +1,8 @@
 # Current sprint
 
-**Goal:** first Phase 1 slice, a workspace with the canonical path normaliser.
+**Goal:** settle the two security decisions that block the first proxy.
 
 | Task | Status | Waiting on |
 |---|---|---|
-| IGW-002 | REVIEW | Owner: merge |
-| IGW-004 | REVIEW | Owner: merge, and accept or reject SEC-010 |
-| IGW-011 | TODO | IGW-004; needed before IGW-005 and IGW-006 |
+| IGW-011 | IN_PROGRESS | |
+| IGW-007 | IN_PROGRESS | Owner decides on the ADR at the end |

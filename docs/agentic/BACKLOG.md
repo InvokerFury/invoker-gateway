@@ -34,7 +34,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Lints prevent panics on request paths
 - **Performance impact:** none
 - **Test requirements:** Commands above, run by qa from a clean clone
-- **Status:** REVIEW
+- **Status:** DONE
 - **Evidence:** Branch `feat/igw-002-004-impl`, code at a2599df with the QA tests committed after it. `docs/agentic/TEST_REPORT.md`: build, fmt, clippy and test pass from a clean clone
 - **Verified by:** qa and security
 
@@ -77,8 +77,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Prevents policy bypass through path confusion
 - **Performance impact:** On the request path; already canonical input should not allocate
 - **Test requirements:** Unit tests, property tests, a fuzz target
-- **Status:** REVIEW
-- **Evidence:** Branch `feat/igw-002-004-impl`, code at a2599df. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-010 awaits the owner)
+- **Status:** DONE
+- **Evidence:** Branch `feat/igw-002-004-impl`, code at a2599df. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS, SEC-010 accepted by the owner on 2026-12-29; SEC-011 found in code review moves to IGW-011)
 - **Verified by:** qa and security
 
 ### IGW-005: Configuration schema and validation
@@ -142,7 +142,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Request smuggling
 - **Performance impact:** Depends on the option
 - **Test requirements:** Raw-socket probe extended from the spike
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
 
@@ -200,18 +200,19 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 
 ### IGW-011: Close the matching and header gaps in the path contract
 
-- **Description:** Fix SEC-008 (near match misses paths ending in `/`, and exceptions to a deny are undefined) and SEC-009 (`SCRIPT_NAME` and similar headers are not removed) in `docs/architecture/path-normalisation.md`, then carry the result into IGW-005, IGW-006 and IGW-010.
+- **Description:** Fix SEC-011 (converters that drop invisible characters or turn more characters into slashes can still produce `..` and `/`), SEC-008 (near match misses paths ending in `/`, and exceptions to a deny are undefined) and SEC-009 (`SCRIPT_NAME` and similar headers are not removed) in `docs/architecture/path-normalisation.md`, change the parser to match, then carry the result into IGW-005, IGW-006 and IGW-010.
 - **Priority:** P0
 - **Dependencies:** IGW-004
-- **Assigned agent:** architect
+- **Assigned agent:** architect for the contract, rust-backend for the parser
 - **Acceptance criteria:**
   - A deny on `/admin/` also covers `/admin`, and a deny on prefix `/` covers every path
   - The contract says how an exception to a deny matches, and `/Public` does not pass an exception for `/public`
   - `Script-Name`, `Path-Info`, `Remote-User` and headers with `_` in their name are covered by the ingress rule
   - The ignored SEC-008 test in `tests/security` passes against the revised contract
+  - No accepted path, after glibc `iconv -t ASCII//TRANSLIT` or NFKC, contains a dot segment, `/`, `\`, `%`, `;`, `?` or `#` that policy did not see; an exhaustive test over all Unicode characters shows it, or each exception is listed for the owner
 - **Security impact:** Prevents policy bypass in the router and policy engine
-- **Performance impact:** none, contract only
+- **Performance impact:** Small, in the rejection check
 - **Test requirements:** The model in `tests/security`, reviewed by security
-- **Status:** TODO
+- **Status:** IN_PROGRESS
 - **Evidence:** none
 - **Verified by:** pending
