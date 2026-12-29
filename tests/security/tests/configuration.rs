@@ -1,5 +1,5 @@
 //! Written from `docs/architecture/configuration.md`, not from the implementation.
-//! Ignored tests belong to open findings, see SECURITY_FINDINGS.md.
+//! An ignored test, if there is one, belongs to an open finding, see SECURITY_FINDINGS.md.
 
 use std::net::Ipv6Addr;
 
@@ -185,10 +185,36 @@ fn sec_018_client_address_and_proxy_headers_are_removed() {
         "True-Client-IP",
         "Client-IP",
         "X-Client-IP",
+        "CF-Connecting-IP",
+        "CF-Connecting-IPv6",
+        "Fastly-Client-IP",
+        "X-Forwarded",
+        "Forwarded-For",
         "X-Cluster-Client-IP",
         "Proxy",
     ] {
-        assert_eq!(snapshot.header_action(name), HeaderAction::Remove, "{name}");
+        for spelled in [
+            name.to_owned(),
+            name.to_ascii_lowercase(),
+            name.to_ascii_uppercase().replace('-', "_"),
+            name.replacen('-', "_", 1),
+        ] {
+            let action = snapshot.header_action(&spelled);
+            assert_eq!(action, HeaderAction::Remove, "{spelled}");
+        }
+    }
+    // The new names are whole names, not prefixes.
+    for name in [
+        "X-Forwardedness",
+        "Forwarded-Fort",
+        "CF-Ray",
+        "Proxy-Authorization",
+    ] {
+        assert_eq!(
+            snapshot.header_action(name),
+            HeaderAction::Forward,
+            "{name}"
+        );
     }
 }
 
@@ -547,7 +573,6 @@ fn insecure_settings_need_an_explicit_choice() {
 
 /// SEC-022. The metadata server of GKE needs only `link-local`.
 #[test]
-#[ignore = "open finding SEC-022"]
 fn sec_022_gke_metadata_server_is_metadata() {
     assert!(!accepts_address("169.254.169.252:988", EVERY_CLASS[2]));
     assert!(accepts_address("169.254.169.252:988", EVERY_CLASS[3]));
@@ -604,6 +629,11 @@ fn no_separator_makes_a_protected_name_acceptable() {
         "X-Http-Method",
         "X-Method-Override",
         "X-Envoy-Original-Path",
+        "CF-Connecting-IP",
+        "CF-Connecting-IPv6",
+        "Fastly-Client-IP",
+        "X-Forwarded",
+        "Forwarded-For",
         "Content-Length",
         "Transfer-Encoding",
         "Keep-Alive",

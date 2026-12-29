@@ -137,9 +137,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** Fail closed on invalid configuration
 - **Performance impact:** Runs outside the request path
 - **Test requirements:** Unit and property tests with valid and invalid files
-- **Status:** IN_PROGRESS
-- **Evidence:** none
-- **Verified by:** pending
+- **Status:** REVIEW
+- **Evidence:** Branch `feat/igw-005-impl`, code at afa16e9. `docs/agentic/TEST_REPORT.md` (every criterion PASS), `docs/agentic/SECURITY_FINDINGS.md` (PASS; SEC-020 low waits for the owner), code review twice
+- **Verified by:** qa and security
 
 ### IGW-006: Proxy skeleton and routing
 
@@ -159,7 +159,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - An invalid host gives 400, and so does HTTP/2 with differing `Host` and `:authority`
   - Every route uses `H1UpgradePolicy::Deny` until IGW-017
   - The gateway exits with an error that names the setting and the task, opens no port and contacts no upstream, for each of these alone: a route to an upstream with `tls` and `http1`; one with `tls` and `http2`; `upgrade = true`; each `limits` and `timeouts` field at a value other than its default; one name in each of `headers.reject`, `remove` and `allow` (SEC-021)
-  - A file that writes every limit and timeout at its default starts. Each start logs a warning that the build is not safe for untrusted traffic and lists what is missing: limits, timeouts, the head check (IGW-012) and the header rules (IGW-013). Each task removes its own entry (SEC-023)
+  - A file that writes every limit and timeout at its default starts. Each start logs a warning that the build is not safe for untrusted traffic and lists what is missing: limits, timeouts, the head check (IGW-012), the header rules (IGW-013) and early responses (IGW-015). Each task removes its own entry (SEC-023)
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream

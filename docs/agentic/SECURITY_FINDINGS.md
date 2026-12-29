@@ -25,8 +25,19 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-019 | low | `allow` accepts protected header names written with `.` or another special character | IGW-005 | closed at 6cc1f26 |
 | SEC-020 | low | A file of 1 MiB can make the parser use about 600 MB | IGW-005 | open, waits for the owner's decision |
 | SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | closed at 6cc1f26, design only, rest moved to SEC-023 |
-| SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | open |
-| SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | open |
+| SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | closed at afa16e9 |
+| SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | closed at 6eb6bfb, design only |
+
+## IGW-005 final check, commit 6eb6bfb, 2026-12-29
+
+**PASS.** Only SEC-020 (low) is open, and it waits for the owner's decision.
+
+- **SEC-022:** closed. `169.254.169.252` needs `metadata`, and its test runs without `#[ignore]`.
+- **SEC-023:** closed as a design finding. IGW-016 lifts the refusal only for fields with their own test, IGW-017 for `upgrade_idle_ms`, and the warning lists what is missing.
+- **SEC-020:** the trigger is now in `ROADMAP.md`.
+- **Five more removed headers** (`CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For`): removed in every spelling tested, and rejected in `allow` with every separator.
+
+**Notes for IGW-006:** the warning should also list early upstream responses (IGW-015), because they concern request smuggling. The table in `configuration.md` still gives IGW-016 for all timeouts, but the backlog gives IGW-017 for `upgrade_idle_ms`.
 
 ## IGW-005 round 2, commit 6cc1f26, 2026-12-29
 

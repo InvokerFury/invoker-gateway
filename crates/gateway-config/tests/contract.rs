@@ -161,6 +161,14 @@ const NUMBERS: &[Number] = &[
         86_400_000,
         |s| ms(s.timeouts().upgrade_idle),
     ),
+    (
+        "timeouts",
+        "request_total_ms",
+        300_000,
+        1000,
+        86_400_000,
+        |s| ms(s.timeouts().request_total),
+    ),
     ("timeouts", "shutdown_s", 30, 1, 3600, |s| {
         s.timeouts().shutdown.as_secs()
     }),
@@ -573,8 +581,13 @@ fn v6(text: &str) -> u128 {
 /// First address, prefix length and class, in the order in which the design checks them.
 const V4: &[(&str, u32, Class)] = &[
     ("169.254.169.254", 32, Class::Needs("metadata")),
+    ("169.254.169.252", 32, Class::Needs("metadata")),
+    ("169.254.170.2", 32, Class::Needs("metadata")),
+    ("169.254.170.23", 32, Class::Needs("metadata")),
+    ("169.254.42.42", 32, Class::Needs("metadata")),
     ("100.100.100.200", 32, Class::Needs("metadata")),
     ("168.63.129.16", 32, Class::Needs("metadata")),
+    ("192.0.0.192", 32, Class::Needs("metadata")),
     ("0.0.0.0", 8, Class::Never),
     ("224.0.0.0", 4, Class::Never),
     ("240.0.0.0", 4, Class::Never),
@@ -583,23 +596,37 @@ const V4: &[(&str, u32, Class)] = &[
 ];
 const V6: &[(&str, u32, Class)] = &[
     ("fd00:ec2::254", 128, Class::Needs("metadata")),
+    ("fd00:ec2::23", 128, Class::Needs("metadata")),
     ("fd20:ce::254", 128, Class::Needs("metadata")),
+    ("fd00:c1::a9fe:a9fe", 128, Class::Needs("metadata")),
+    ("fd00:42::42", 128, Class::Needs("metadata")),
     ("::1", 128, Class::Needs("loopback")),
     ("::", 96, Class::Never),
     ("ff00::", 8, Class::Never),
     ("fe80::", 10, Class::Never),
     ("::ffff:0:0", 96, Class::Never),
+    ("::ffff:0:0:0", 96, Class::Never),
     ("64:ff9b::", 96, Class::Never),
     ("64:ff9b:1::", 48, Class::Never),
     ("2002::", 16, Class::Never),
     ("2001::", 32, Class::Never),
 ];
 
+/// "Any address whose fifth and sixth groups are `0:5efe` or `200:5efe`."
+fn is_isatap(ip: Ipv6Addr) -> bool {
+    let text: Vec<String> = ip.segments().iter().map(|s| format!("{s:x}")).collect();
+    let groups = text[4..6].join(":");
+    groups == "0:5efe" || groups == "200:5efe"
+}
+
 fn class(ip: IpAddr) -> Class {
     let (value, bits, table) = match ip {
         IpAddr::V4(ip) => (u128::from(u32::from(ip)), 32, V4),
         IpAddr::V6(ip) => (u128::from(ip), 128, V6),
     };
+    if matches!(ip, IpAddr::V6(ip) if is_isatap(ip)) {
+        return Class::Never;
+    }
     let parse = if bits == 32 { v4 } else { v6 };
     let shift = |v: u128, len: u32| v.checked_shr(bits - len).unwrap_or(0);
     table
@@ -664,6 +691,21 @@ fn address_table() {
                     Ipv6Addr::from(value).into()
                 });
             }
+        }
+    }
+}
+
+/// Each single address with any one bit changed, so that no part of it is ignored.
+#[test]
+fn single_addresses_are_exact() {
+    for (address, _, _) in V4.iter().filter(|row| row.1 == 32) {
+        for bit in 0..32 {
+            check_address(Ipv4Addr::from((v4(address) ^ 1 << bit) as u32).into());
+        }
+    }
+    for (address, _, _) in V6.iter().filter(|row| row.1 == 128) {
+        for bit in 0..128 {
+            check_address(Ipv6Addr::from(v6(address) ^ 1 << bit).into());
         }
     }
 }
@@ -746,6 +788,9 @@ fn upstream_tls() {
         "tls = { server_name = 'S' }",
         "tls = { server_name = 's.' }",
         "tls = { server_name = 's:443' }",
+        "tls = { server_name = '_s' }",
+        "tls = { server_name = 'a_b.example.com' }",
+        "tls = { server_name = 'example.c_m' }",
         "tls = { server_name = '*.s' }",
         "tls = { server_name = 's', ca_file = 'ca' }",
         "plaintext = true\nprotocol = 'http2'",
@@ -1334,6 +1379,16 @@ const REMOVED: &[&str] = &[
     "Path-Info",
     "Remote-User",
     "X-Real-IP",
+    "True-Client-IP",
+    "Client-IP",
+    "X-Client-IP",
+    "X-Cluster-Client-IP",
+    "CF-Connecting-IP",
+    "CF-Connecting-IPv6",
+    "Fastly-Client-IP",
+    "X-Forwarded",
+    "Forwarded-For",
+    "Proxy",
 ];
 const REMOVED_PREFIXES: &[&str] = &["X-Forwarded-", "X-Original-", "X-Rewrite-", "X-Consumer-"];
 const STRUCTURAL: &[&str] = &[
@@ -1773,6 +1828,257 @@ proptest! {
             for (line, column) in places(&errors) {
                 let text = text.split('\n').nth(line - 1);
                 prop_assert!(text.is_some_and(|t| column <= t.chars().count() + 1));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- review round 1
+
+#[test]
+fn isatap_addresses() {
+    for four in ["0", "1", "100", "1ff", "200", "201", "ffff"] {
+        for five in ["5efd", "5efe", "5eff", "efe5"] {
+            for start in ["fd00:0:0:0", "2a00:1:2:3", "0:0:0:0", "fe80:0:0:0"] {
+                for end in ["a9fe:a9fe", "7f00:1", "0:0", "ffff:ffff"] {
+                    let ip: Ipv6Addr = format!("{start}:{four}:{five}:{end}").parse().unwrap();
+                    check_address(ip.into());
+                }
+            }
+        }
+    }
+    for address in [
+        "[::ffff:0:169.254.169.254]:80",
+        "[::ffff:0:7f00:1]:80",
+        "[fd00::5efe:169.254.169.254]:80",
+        "[fd00::200:5efe:127.0.0.1]:80",
+    ] {
+        for class in ["loopback", "link-local", "metadata"] {
+            assert!(!upstream_accepts(address, &[class]), "{address} {class}");
+        }
+        assert!(!upstream_accepts(address, &[]), "{address}");
+    }
+    assert!(upstream_accepts("[fd00::1:5efe:7f00:1]:80", &[]));
+}
+
+#[test]
+fn listener_ranges() {
+    for (address, good) in [
+        ("223.255.255.255", true),
+        ("224.0.0.0", false),
+        ("224.0.0.1", false),
+        ("239.255.255.255", false),
+        ("240.0.0.0", false),
+        ("240.0.0.1", false),
+        ("255.255.255.255", false),
+        ("0.0.0.0", true),
+        ("127.0.0.1", true),
+        ("169.254.169.254", true),
+        ("[::]", true),
+        ("[::1]", true),
+        ("[fe80::1]", true),
+        ("[feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", true),
+        ("[ff00::]", false),
+        ("[::ffff:223.255.255.255]", true),
+        ("[::ffff:0.0.0.0]", true),
+        ("[::ffff:224.0.0.0]", false),
+        ("[::ffff:224.0.0.1]", false),
+        ("[::ffff:f000:1]", false),
+        ("[::ffff:255.255.255.255]", false),
+        ("[ff02::1]", false),
+        ("[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", false),
+    ] {
+        let source = with("").replace("0.0.0.0:80", &format!("{address}:80"));
+        if good {
+            ok(&source);
+        } else {
+            err_at(&source, &format!("'{address}:80'"));
+        }
+    }
+}
+
+#[test]
+fn integer_spellings_and_arrays_for_tables() {
+    for value in ["0x400", "1_024", "0b100_0000_0000", "0o2000", "+1024"] {
+        let snapshot = ok(&with(&format!("[limits]\nmax_header_bytes = {value}\n")));
+        assert_eq!(snapshot.limits().max_header_bytes, 1024, "{value}");
+    }
+    let top = |t: &str| with("").replacen("version = 1", &format!("version = 1\n{t}"), 1);
+    let tls = |t: &str| with("").replacen("plaintext = true", t, 1);
+    let mut cases = vec![
+        top("limits = §[1024]"),
+        top("limits = §[]"),
+        top("timeouts = §[1000, 1000]"),
+        top("headers = §[['x-a'], [], []]"),
+        tls("tls = §['/c', { file = '/k' }]"),
+        tls("tls = { certificate = '/c', private_key = §['/k'] }"),
+        with("").replacen(
+            "'10.0.0.1:80'\nplaintext = true",
+            "'10.0.0.1:80'\ntls = §['s']",
+            1,
+        ),
+    ];
+    for (table, key, entry) in [
+        (LISTENER, "listeners", "['0.0.0.0:80']"),
+        (UPSTREAM, "upstreams", "['u', '10.0.0.1:80']"),
+        (ROUTE, "routes", "['r', ['h'], 'exact', '/', 'u']"),
+    ] {
+        cases.push(top(&format!("{key} = [§{entry}]")).replace(table, ""));
+    }
+    for marked in cases {
+        let source = marked.replace('§', "");
+        let errors = err(&source);
+        assert_eq!(
+            places(&errors),
+            [position(&marked, "§")],
+            "{errors}\n{marked}"
+        );
+        assert!(errors.to_string().contains("wrong type"), "{errors}");
+    }
+}
+
+#[test]
+fn version_2_that_does_not_parse() {
+    for (rest, needle) in [("a = é\n", "é"), ("a = 1\na = 2\n", "a = 2")] {
+        let text = err_at(&format!("version = 2\n{rest}"), needle);
+        assert!(!text.contains("version"), "{text}");
+    }
+}
+
+/// The comparison of the file: every character other than a letter or digit counts as `-`.
+fn strict(name: &str) -> String {
+    let fold = |c: char| {
+        if c.is_ascii_alphanumeric() {
+            c.to_ascii_lowercase()
+        } else {
+            '-'
+        }
+    };
+    name.chars().map(fold).collect()
+}
+
+/// Where the design puts the errors for names that appear twice: at the entry in `allow` if one
+/// is involved, otherwise at the second name in the file.
+#[test]
+fn names_that_appear_twice() {
+    let lists = ["reject", "remove", "allow"];
+    // `x.a` is legal in every list, `X-A` is not in `allow`.
+    let pairs = [
+        ("x.a", "X_A"),
+        ("x_a", "x_a"),
+        ("X-A", "x.a"),
+        ("x!a", "X-A"),
+    ];
+    for (first, second) in pairs {
+        for one in lists {
+            for two in lists {
+                if one == "allow" && first == "X-A" || two == "allow" && second == "X-A" {
+                    continue;
+                }
+                let marked = if one == two {
+                    format!("{one} = ['x-other_1', '{first}', §'{second}']\n")
+                } else if one == "allow" {
+                    format!("{one} = ['x_o', §'{first}']\n{two} = ['é'.len, '{second}']\n")
+                } else {
+                    format!("{one} = ['x_o', '{first}']\n{two} = ['x_p', §'{second}']\n")
+                };
+                let marked = with(&format!(
+                    "[headers]\n{}",
+                    marked.replace("'é'.len", "'x_p'")
+                ));
+                let errors = err(&marked.replace('§', ""));
+                assert_eq!(
+                    places(&errors),
+                    [position(&marked, "§")],
+                    "{errors}\n{marked}"
+                );
+            }
+        }
+    }
+    // Names that only look alike.
+    ok(&with(
+        "[headers]\nreject = ['X-A']\nremove = ['XA', 'X-A-']\nallow = ['x_a_b']\n",
+    ));
+}
+
+#[test]
+fn a_star_is_rejected_in_every_list() {
+    for list in ["reject", "remove", "allow"] {
+        for name in ["X-Internal-*", "*", "*_a", "a_*_b"] {
+            let source = with(&format!("[headers]\n{list} = ['{name}']\n"));
+            err_at(&source, &format!("'{name}'"));
+        }
+    }
+}
+
+fn header_name() -> impl Strategy<Value = String> {
+    let builtin = [REJECTED, REMOVED, STRUCTURAL].concat();
+    let mut words: Vec<String> = builtin.iter().map(|n| (*n).to_owned()).collect();
+    for prefix in REMOVED_PREFIXES {
+        words.extend(["", "For", "x-y"].map(|end| format!("{prefix}{end}")));
+    }
+    let more = [
+        "api-key",
+        "X-Forwarded",
+        "X-Consumer",
+        "Proxy-User",
+        "x",
+        "a-b-c",
+        "X-Remote-User",
+    ];
+    words.extend(more.map(String::from));
+    let marks = prop::collection::vec(prop::sample::select(vec!['-', '-', '_', '.', '~', '!']), 6);
+    (prop::sample::select(words), marks, any::<bool>()).prop_map(|(word, marks, upper)| {
+        let mut marks = marks.into_iter();
+        let word = if upper {
+            word.to_ascii_uppercase()
+        } else {
+            word
+        };
+        word.chars()
+            .map(|c| {
+                if c == '-' {
+                    marks.next().unwrap_or('-')
+                } else {
+                    c
+                }
+            })
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3000))]
+
+    /// A file with one configured name is accepted exactly when the design says so, and then the
+    /// gateway does what the file says, for every spelling the request comparison treats as equal.
+    #[test]
+    fn configured_names_match_the_oracle(name in header_name(), list in 0..3usize) {
+        let key = strict(&name);
+        let is = |list: &[&str]| list.iter().any(|n| strict(n) == key);
+        let special = name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        let removed = is(REMOVED) || REMOVED_PREFIXES.iter().any(|p| key.starts_with(&strict(p)));
+        let expected = !is(STRUCTURAL) && match list {
+            0 => true,
+            1 => !is(REJECTED),
+            _ => special && !is(REJECTED) && !removed,
+        };
+        let field = ["reject", "remove", "allow"][list];
+        let source = with(&format!("[headers]\n{field} = ['{name}']\n"));
+        let result = compile(source.as_bytes());
+        prop_assert_eq!(result.is_ok(), expected, "{} {}: {:?}", field, name, result.err());
+        if let Ok(snapshot) = result {
+            let action = [HeaderAction::Reject, HeaderAction::Remove, HeaderAction::Forward][list];
+            let cases = [name.clone(), name.to_ascii_lowercase(), name.to_ascii_uppercase()];
+            for spelling in cases {
+                prop_assert_eq!(snapshot.header_action(&spelling), action, "{}", spelling);
+            }
+            if list < 2 {
+                let swapped: String = name
+                    .chars()
+                    .map(|c| match c { '-' => '_', '_' => '-', c => c })
+                    .collect();
+                prop_assert_eq!(snapshot.header_action(&swapped), action, "{}", swapped);
             }
         }
     }

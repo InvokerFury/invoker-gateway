@@ -2,6 +2,33 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2026-12-29: IGW-005, final
+
+- **Commit:** `6eb6bfb5e445ca85123625616dadeeac4bba6af7` plus the updated `crates/gateway-config/tests/contract.rs`, not yet committed. The version of that file in the commit has the oracle of the first round and fails, so commit the update with it.
+- **Result:** PASS for every criterion. No product defects. The condition of the second round is met: the tests for SEC-016 to SEC-019 have no `#[ignore]` any more.
+- **Environment:** as in the first round.
+
+Commands, each run once:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --locked --manifest-path tests/security/Cargo.toml --test configuration -- --include-ignored
+```
+
+Counts: 134 passed, 0 failed, 3 ignored (converter tests of IGW-011, not run). `contract.rs` has 45 of them. `tests/security`, file `configuration.rs`: 18 passed. fmt and clippy exit 0. `cargo audit` and `cargo tree` were not run again.
+
+| Changed since the second round | Result |
+|---|---|
+| `169.254.169.252` is `metadata` | PASS, with all 8 sets of classes and each single bit changed |
+| `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For` are removed and cannot be allowed | PASS, in any case, with `_` for `-`, and with other separators in the file |
+| Listener in `224.0.0.0/3` written as `::ffff:0:0/96` | PASS, both ends. `[::ffff:223.255.255.255]` is accepted |
+
+Tests can fail: 7 deliberate faults in a scratch copy, one per new address, name and rule. All were caught.
+
+The test for SEC-022 passes too, but still has `#[ignore]`, and `SECURITY_FINDINGS.md` lists the finding as open. Both belong to security. No `proptest-regressions` file is in the worktree.
+
 ## 2026-12-29: IGW-005, second round
 
 - **Commit:** `6cc1f2659b1e1d98ba918de464a2e3e05584f0d6` plus the updated `crates/gateway-config/tests/contract.rs`, not yet committed

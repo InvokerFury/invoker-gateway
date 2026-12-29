@@ -37,7 +37,7 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005) and the c
 
 | Threat | Control | State |
 |---|---|---|
-| Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified, except SEC-022. The list of metadata addresses cannot be complete |
+| Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified. The list of metadata addresses cannot be complete |
 | DNS answer changes after the check | No host names in the format | Verified; a check at connect time comes with DNS |
 | Author of an upstream also writes its exception | None, accepted while the operator owns the file | Must change before Phase 7 |
 | Upstream is the gateway itself | None, the design lists it as not checked | Open gap, availability only |
@@ -46,5 +46,5 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005) and the c
 | Secret in an error or in `Debug` | Values are not printed, secrets are references | Verified. Names, hosts and paths are printed after a character check |
 | Hostile file | 1 MiB limit, own thread with a large stack | Time verified. Memory: SEC-020, must be solved before Phase 7 or reload |
 | Insecure setting nobody notices | `plaintext = true` is explicit, no switch for TLS verification | Verified for the file |
-| Setting that the proxy does not enforce yet | It refuses to start, not built | Tests in IGW-006, see SEC-023 |
+| Setting that the proxy does not enforce yet | It refuses to start, not built | Tests in IGW-006, and in each task that lifts a refusal |
 | Request that never ends | `request_total_ms`, not built | Tests in IGW-016 |

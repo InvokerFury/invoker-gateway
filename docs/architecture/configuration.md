@@ -200,7 +200,7 @@ IGW-006 builds the proxy, and IGW-012 to IGW-017 add the rest. Until then `gatew
 |---|---|
 | Any name in `headers.reject`, `remove` or `allow` | IGW-013 |
 | A route whose upstream has `tls`, which includes every `http2` upstream | IGW-014 |
-| A value in `limits` or `timeouts` that differs from its default | IGW-016 |
+| A value in `limits` or `timeouts` that differs from its default | IGW-016, `upgrade_idle_ms` IGW-017 |
 | A route with `upgrade = true` | IGW-017 |
 
 The snapshot does not record whether a value was written or is the default, so a written default is accepted. The defaults are not enforced either. So every start logs a warning that this build is not safe for untrusted traffic, with a list of what is not enforced yet. Each task removes its own row and check. `compile` accepts all of these settings, because the file is valid. An upstream that no route uses is not in the snapshot and is not checked here.
