@@ -174,6 +174,17 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - **Output and dependencies.** With `RUST_LOG=trace`, send a query, an `Authorization` value, a malformed header, and a request that ends in 502. stdout and stderr then contain only the start messages
   - `Limits::default()` and `Timeouts::default()` equal the values of a file without those tables. `routes()` returns a route once per host. `has_configured_headers()` is true for a name in any one list and false otherwise
   - `pingora` is pinned to `=0.9.1`. `gateway-core` and `gateway-config` have no new dependency. `cargo audit` finds no vulnerability
+  - **Review round 1.** A client uploads 24 MiB to an unknown path, and to an upstream that closes after the request head. Over plaintext and TLS, it sends everything without an error and gets the complete 404 or 502. A client that never stops sending is closed within 3 seconds after the answer (ADR-0006)
+  - While the upstream works, a stray CRLF, a complete second request or 200 KB of other data arrives. The client gets the response of the first request, the upstream receives exactly one request, and the connection closes afterwards (ADR-0006)
+  - A client that closes its sending side during a request gets no answer, and the upstream connection closes within 2 seconds
+  - An HTTP/1.0 client never gets `Transfer-Encoding`. Without `Content-Length`, the response has `Connection: close` and ends when the connection closes (SEC-027)
+  - Several `Cookie` fields reach the upstream as one, joined with `; ` in order, from HTTP/1.1 and HTTP/2 clients (SEC-026)
+  - Every response header named in `Connection`, and always `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate` and `Upgrade`, is removed for HTTP/1.1 and HTTP/2 clients. If the upstream names `Content-Length` or `Transfer-Encoding`, the body still arrives unchanged (SEC-028)
+  - The gateway does not start when a routed upstream is its own listener: same address and port, or a listener on `0.0.0.0` or `[::]` with `127.0.0.1`, `127.0.0.5` or another address of the machine. The same address with another port starts. The IPv6 case may be reported as not run if the machine has no IPv6 (SEC-025)
+  - A named pipe or directory as certificate or key gives exit code 1 within 2 seconds. A key with mode 0666 is refused. With 0644 it starts with a warning, with 0600 and 0640 without one. No message contains the path of the key (SEC-029)
+  - A panic prints only file and line, never its message
+  - The tests for SEC-025 to SEC-028 pass without `#[ignore]`
+  - The lost answer to a large `PUT` that qa saw once is explained, or the paths that can cause it are closed and tested
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -232,6 +243,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `to_h1_raw()` returns the header lines unchanged, and a raw CR in the request target appears as uppercase `%0D`; the suite fails if Pingora changes either
   - The early-response (with both upstream protocols), silent-client, `Connection` and upgrade cases of IGW-012 to IGW-017 run on every Pingora upgrade, including a request hidden behind an upgrade the upstream refuses
   - An upstream 101 to a request without `Upgrade`, requests repeated on a broken connection, and every row of the table "What Pingora does with host and target" in `docs/architecture/proxy.md` are tests
+  - Parts of a response without `Content-Length` arrive within 200 ms of being sent
+  - Extra bytes, half-close, `Expect: 100-continue` and invalid UTF-8 over HTTP/2 are tests
 - **Security impact:** Guards against regressions in a dependency
 - **Performance impact:** none
 - **Test requirements:** The suite itself; security reviews coverage
@@ -296,9 +309,10 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR in a header, in the path and in the query, `%0D` in the query without `%0A` after it. `/a?x=%0D%0Ay` is accepted
   - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
   - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
-  - Pipelining is off, no gateway code turns keep-alive back on, and the framing check runs before routing and policy
+  - A pipelined request is never served, whether it arrives in the same write or later (ADR-0006), no gateway code turns keep-alive back on, and the framing check runs before routing and policy
   - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors
   - The head check runs in front of the `Transfer-Encoding` close that IGW-006 already has
+  - Its entry in the start warning is removed
 - **Security impact:** Request smuggling
 - **Performance impact:** Reads the raw head once per request
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -324,6 +338,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `CF-Connecting-IPv6`, `Fastly-Client-IP`, `X-Forwarded`, `Forwarded-For` and `Proxy` from the client do not reach the upstream, in any letter case and with `_` for `-` (SEC-018)
   - Names in `headers.reject` give 400, and names in `headers.remove` do not reach the upstream. The start check of IGW-006 for `headers` is removed
   - `Host` goes upstream in its canonical form, also when the client changes case, adds a port or a trailing dot
+  - Its entry in the start warning is removed
 - **Security impact:** Identity spoofing, path override
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -363,6 +378,8 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: the early-response rules hold for HTTP/1.1 and HTTP/2 upstreams when the response ends on its header without `Content-Length`, ends with trailers (with and without `Content-Length`), ends with an empty body part, has all its `Content-Length` bytes but no end of stream yet, sends its last byte alone, ends when the upstream closes, or follows a 100 response; also for `HEAD`
   - ADR-0005: the response-complete module runs after every module that changes the response
   - ADR-0005: a client that goes silent after an early response is closed within the client read timeout
+  - Its entry in the start warning is removed
+  - After an early answer from the upstream, the gateway discards for at most 2 seconds as in ADR-0006. A client that uploads 24 MiB gets the whole answer without a send error. No discarded byte reaches the upstream
 - **Security impact:** Request smuggling
 - **Performance impact:** Adds a module to every response
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -387,6 +404,13 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The total time starts again for each request on a reused connection, and idle time between requests does not count
   - Each `limits` and `timeouts` field has a test with a value other than its default, for HTTP/1.1 and HTTP/2 where it applies. The start check of IGW-006 is removed only for fields with such a test, and stays for `upgrade_idle_ms` (SEC-023)
   - The time for the TLS handshake with a client has a documented limit; Pingora's own is a fixed 60 seconds
+  - Its entry in the start warning is removed
+  - A documented limit for client connections. The gateway refuses to start if the limit for file descriptors does not leave room for it plus upstream connections (SEC-024)
+  - With idle clients at that limit, established connections are still served. New ones are served again once idle ones time out. Connections in the discard phase count towards the limit
+  - A documented limit for HTTP/2 streams per connection
+  - `client_keepalive_s` closes an idle HTTP/2 connection. Half of a second request head is closed within the limit for the head
+  - A timeout while connecting, or before the response header, gives 504
+  - SIGQUIT behaves like SIGTERM. SIGHUP does not end the process
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -426,6 +450,39 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - From a trusted proxy, the client address is the last entry not added by a trusted proxy
   - The default is to trust nobody
 - **Security impact:** Spoofed client addresses would bypass IP rules
+- **Performance impact:** On the request path
+- **Test requirements:** Integration tests with real sockets
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-019: Response header rules
+
+- **Description:** Headers of the upstream that should not reach the client.
+- **Priority:** P2
+- **Dependencies:** IGW-013
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - `Server` and `Alt-Svc` of the upstream do not reach the client, unless configuration allows it
+  - A 204 has no `Content-Length`
+  - Configured response headers can be removed
+- **Security impact:** Reveals upstream software
+- **Performance impact:** On the request path
+- **Test requirements:** Integration tests with real sockets
+- **Status:** TODO
+- **Evidence:** none
+- **Verified by:** pending
+
+### IGW-020: Loops through other proxies
+
+- **Description:** IGW-006 refuses an upstream that is the gateway itself, but not a loop through a second proxy.
+- **Priority:** P2
+- **Dependencies:** IGW-013
+- **Assigned agent:** rust-backend
+- **Acceptance criteria:**
+  - A request that passes the same gateway twice through another proxy is refused with a documented status
+  - Two different gateways in a row still work
+- **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets
 - **Status:** TODO

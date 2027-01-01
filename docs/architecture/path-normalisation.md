@@ -108,6 +108,8 @@ Pingora 0.9.1 changes some HTTP/1 targets before our code runs (tested). The rou
 | Raw control byte | `%01` and so on | `ControlCharacter` |
 | `?x` | `?x` | `Empty` |
 
+With HTTP/2 the fragment is dropped too: `/a#x` arrives as `/a` and `/a?q#f` as `/a?q` (tested).
+
 Pingora's parse errors contain the target with its query and, for a malformed header, up to 2048 bytes of the request **including `Authorization`** (tested). Its `request_summary()` contains the query. None of these may be logged (tested in IGW-008).
 
 ### Headers that replace the path or method (IGW-013)

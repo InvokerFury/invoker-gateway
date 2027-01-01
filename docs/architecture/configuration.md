@@ -97,7 +97,7 @@ Unknown fields, duplicate keys and wrong types are errors everywhere. Numbers ar
 
 Pingora 0.9.1 has no setting for this. IGW-016 finds out how to enforce it.
 
-**File paths and secret references.** Paths are absolute, 1 to 4096 bytes, without control characters. `compile` does not open them, so it needs no access to keys and its result depends only on the file. `gateway-proxy` reads them at start and refuses to start if that fails. A secret is always a table that says where the value is, so far only `{ file = "/path" }`. A pasted PEM key is rejected: as a string it is the wrong type, and as a path it has line breaks. `Debug` of a reference prints only its kind.
+**File paths and secret references.** Paths are absolute, 1 to 4096 bytes, without control characters. `compile` does not open them, so it needs no access to keys and its result depends only on the file. `gateway-proxy` reads them at start and refuses to start if that fails. Certificate and key must be regular files, and a key that everyone can write is refused, see [proxy.md](proxy.md#start). A secret is always a table that says where the value is, so far only `{ file = "/path" }`. A pasted PEM key is rejected: as a string it is the wrong type, and as a path it has line breaks. `Debug` of a reference prints only its kind.
 
 ## Upstream addresses
 
@@ -127,7 +127,7 @@ The class `metadata` holds the addresses where cloud platforms hand out credenti
 
 The list is not complete. Tencent documents only a host name, for example. An unlisted address in `169.254.0.0/16` still needs `link-local`, but one in a private range is accepted.
 
-`metadata` is checked first, so allowing `link-local` does not allow it. The person who writes the file can also write the exception. That is enough while the file belongs to the operator. When other people edit upstreams (Phase 7), the exceptions must move to a place they cannot change. Not checked: whether an upstream address is the gateway itself, which would loop.
+`metadata` is checked first, so allowing `link-local` does not allow it. The person who writes the file can also write the exception. That is enough while the file belongs to the operator. When other people edit upstreams (Phase 7), the exceptions must move to a place they cannot change. `compile` does not check whether an upstream is the gateway itself, because that depends on the machine. `gateway-proxy` does at start, see [proxy.md](proxy.md#start).
 
 ## Hosts
 
