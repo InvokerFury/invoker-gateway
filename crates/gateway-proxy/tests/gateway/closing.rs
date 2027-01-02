@@ -107,6 +107,61 @@ fn a_client_that_never_stops_sending_is_closed() {
     }
 }
 
+/// The client keeps its socket open and does not even answer the end of the TLS session.
+#[test]
+fn a_silent_client_does_not_keep_its_connection() {
+    const BODY: &[u8] = b"12345";
+    let upstream = Upstream::start();
+    for (gateway, secure) in gateways(&upstream) {
+        let mut open = Vec::new();
+        for (host, target, status) in [
+            ("api.example.com", "/%", 400),
+            ("other.example.com", "/a", 404),
+            ("small.example.com", "/orders", 405),
+            ("api.example.com", "/close-early", 502),
+        ] {
+            for (before, after) in [(0, 0), (2, 0), (0, BODY.len())] {
+                let (mut client, socket) = connect(gateway.address, secure);
+                let inode = accepted(&gateway, &socket);
+                let mut bytes = upload(host, target, BODY.len());
+                bytes.extend(&BODY[..before]);
+                client.send(&bytes);
+                assert_eq!(client.response().status, status, "{target}");
+                let begin = Instant::now();
+                client.send(&BODY[..after]);
+                open.push((client, inode, begin, (status, before, after)));
+            }
+        }
+        while !open.is_empty() {
+            open.retain(|(_client, inode, begin, case)| {
+                let time = begin.elapsed();
+                let is_open = gateway.has_open(*inode);
+                assert!(
+                    !is_open || time < Duration::from_secs(3),
+                    "{case:?}, TLS: {secure}"
+                );
+                is_open
+            });
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Waits until the gateway has the connection. Returns the number of its socket.
+fn accepted(gateway: &Gateway, client: &TcpStream) -> u64 {
+    let begin = Instant::now();
+    let here = client.local_addr().unwrap().port();
+    loop {
+        // Zero until then.
+        let inode = row(gateway.address.port(), here)[9].parse().unwrap();
+        if inode != 0 && gateway.has_open(inode) {
+            return inode;
+        }
+        assert!(begin.elapsed() < PATIENCE, "not accepted");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// The most data in a TLS 1.3 record, and what the record adds to it.
 const RECORD: usize = 16_384;
 const RECORD_EXTRA: usize = 22;
@@ -158,15 +213,21 @@ fn wait_until_read(client: &TcpStream, left: usize) {
 
 /// Bytes that the socket has sent without confirmation, and received but not read.
 fn queues(local: u16, remote: u16) -> (usize, usize) {
-    let table = fs::read_to_string("/proc/net/tcp").unwrap();
-    let ends = |address: &str, port: u16| address.ends_with(&format!(":{port:04X}"));
-    let mut rows = table.lines().map(|line| line.split_whitespace().collect());
-    let row: Vec<_> = rows
-        .find(|row: &Vec<_>| ends(row[1], local) && ends(row[2], remote))
-        .expect("the connection is closed");
+    let row = row(local, remote);
     let (sending, received) = row[4].split_once(':').unwrap();
     let number = |text| usize::from_str_radix(text, 16).unwrap();
     (number(sending), number(received))
+}
+
+/// What the system says about one end of a connection.
+fn row(local: u16, remote: u16) -> Vec<String> {
+    let table = fs::read_to_string("/proc/net/tcp").unwrap();
+    let ends = |address: &str, port: u16| address.ends_with(&format!(":{port:04X}"));
+    table
+        .lines()
+        .map(|line| line.split_whitespace().map(str::to_owned).collect())
+        .find(|row: &Vec<_>| ends(&row[1], local) && ends(&row[2], remote))
+        .expect("the connection is closed")
 }
 
 /// The same when everything arrives at once.

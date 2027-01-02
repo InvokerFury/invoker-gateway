@@ -108,3 +108,32 @@ fn an_http10_client_gets_no_chunks() {
         assert_eq!((response.status, &response.body[..]), (200, &b"ok"[..]));
     }
 }
+
+#[test]
+fn an_http10_client_gets_no_interim_response() {
+    let upstream = Upstream::start();
+    let gateway = Gateway::plaintext(upstream.address);
+    for expect in ["", "Expect: 100-continue\r\n"] {
+        for (version, interim) in [("1.0", false), ("1.1", true)] {
+            let mut client = Client::plaintext(gateway.address);
+            let head = format!(
+                "GET /interim HTTP/{version}\r\nHost: api.example.com\r\n\
+                 Connection: close\r\n{expect}\r\n"
+            );
+            client.send(head.as_bytes());
+            let received = String::from_utf8(client.rest()).unwrap();
+            let statuses: Vec<_> = received
+                .lines()
+                .filter_map(|line| line.strip_prefix("HTTP/1.1 "))
+                .map(|line| &line[..3])
+                .collect();
+            let expected: &[_] = if interim {
+                &["100", "103", "200"]
+            } else {
+                &["200"]
+            };
+            assert_eq!(statuses, expected, "{version} {expect}: {received}");
+            assert!(received.ends_with("\r\n\r\nok"), "{received}");
+        }
+    }
+}

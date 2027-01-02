@@ -1,7 +1,7 @@
 //! Command line, start, refused settings, signals and output.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -75,6 +75,8 @@ fn a_bad_certificate_or_key_stops_the_start() {
     let garbage = certificates::write("garbage", b"-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n");
     let folder = FILES.key.parent().unwrap();
     let pipe = folder.join("pipe");
+    // An earlier run can have had the same process number.
+    let _ = fs::remove_file(&pipe);
     let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
     assert!(made.success());
     let certificate = "`listeners.tls.certificate`: ";
@@ -187,6 +189,72 @@ fn the_gateway_as_its_own_upstream_stops_the_start() {
             "{listener}, {upstream}: {}",
             finished.output
         );
+    }
+}
+
+/// Gives the network namespace two addresses in one subnet, sets `ip_nonlocal_bind` to the first
+/// argument and becomes the program in the other arguments. The numbers are `SIOCSIFADDR`,
+/// `SIOCSIFNETMASK` and `SIOCSIFFLAGS`, the last one with up and running.
+const NAMESPACE: &str = "
+import fcntl, os, socket, struct, sys
+control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def address(name, value):
+    return struct.pack('16sH2x4s8x', name, socket.AF_INET, socket.inet_aton(value))
+for name, value in ((b'lo', '10.5.0.5'), (b'lo:1', '10.5.0.6')):
+    fcntl.ioctl(control, 0x8916, address(name, value))
+    fcntl.ioctl(control, 0x891c, address(name, '255.255.255.0'))
+fcntl.ioctl(control, 0x8914, struct.pack('16sH14x', b'lo', 0x41))
+with open('/proc/sys/net/ipv4/ip_nonlocal_bind', 'w') as setting:
+    setting.write(sys.argv[1])
+os.execvp(sys.argv[2], sys.argv[2:])
+";
+
+fn in_namespace(nonlocal_bind: &str) -> Command {
+    let mut command = Command::new("unshare");
+    command.args(["-rn", "python3", "-c", NAMESPACE, nonlocal_bind]);
+    command
+}
+
+#[test]
+fn other_addresses_of_the_machine_as_the_upstream() {
+    let problem = match in_namespace("1").arg("true").output() {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(String::from_utf8_lossy(&output.stderr).into_owned()),
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(problem) = problem {
+        // Unlike `eprintln`, this is visible for a test that passes.
+        let _ = writeln!(
+            io::stderr(),
+            "other_addresses_of_the_machine_as_the_upstream: not run, no network namespace: {problem}"
+        );
+        return;
+    }
+    let listener: SocketAddr = "0.0.0.0:18080".parse().unwrap();
+    for (nonlocal_bind, upstream, starts) in [
+        ("0", "10.5.0.5:18080", false),
+        // The secondary address.
+        ("0", "10.5.0.6:18080", false),
+        ("0", "10.5.0.6:18081", true),
+        // Not an address of the machine. All of 10.5.0.0/24 is, because it belongs to `lo`.
+        ("0", "10.6.0.7:18080", true),
+        // Now every address can be bound.
+        ("1", "10.5.0.5:18080", false),
+        ("1", "10.6.0.7:18080", true),
+    ] {
+        let source = config(PLAINTEXT, upstream.parse().unwrap())
+            .replace("allow_address_classes = ['loopback']\n", "");
+        let path = write_config(&source, listener);
+        let mut command = in_namespace(nonlocal_bind);
+        command.arg(BINARY).arg("--config").arg(path);
+        let case = format!("{nonlocal_bind}, {upstream}");
+        match Gateway::launch(&mut command, listener) {
+            Ok(_) => assert!(starts, "{case}"),
+            Err(output) => {
+                assert!(!starts, "{case}: {output}");
+                assert!(output.ends_with("is the gateway itself\n"), "{output}");
+            }
+        }
     }
 }
 

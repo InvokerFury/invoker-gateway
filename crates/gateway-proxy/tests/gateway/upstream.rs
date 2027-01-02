@@ -121,6 +121,10 @@ impl Upstream {
 
 const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
 
+const INTERIM: &[u8] =
+    b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+    HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
 const HOP_LENGTH: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: Content-Length, X-One\r\n\
     connection: keep-alive ,x-two\r\nX-One: 1\r\nX-Two: 1\r\nX-Kept: 1\r\nKeep-Alive: timeout=9\r\n\
     Proxy-Connection: keep-alive\r\nProxy-Authenticate: Basic\r\nUpgrade: h2c\r\n\
@@ -161,6 +165,7 @@ fn serve(mut stream: TcpStream, connection: usize, log: &(Mutex<Log>, Condvar)) 
                 (OK, true)
             }
             "/until-close" => (b"HTTP/1.1 200 OK\r\n\r\nok", false),
+            "/interim" => (INTERIM, true),
             "/hop-length" => (HOP_LENGTH, true),
             "/hop-chunked" => (HOP_CHUNKED, true),
             // No answer, until the gateway closes the connection.

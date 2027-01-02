@@ -169,7 +169,18 @@ impl Gateway {
     }
 
     fn start_at(source: &str, address: SocketAddr) -> Option<Self> {
-        let mut child = command(&write_config(source, address))
+        match Self::launch(&mut command(&write_config(source, address)), address) {
+            Ok(gateway) => Some(gateway),
+            Err(output) => {
+                assert!(output.starts_with("cannot listen on"), "{output}");
+                None
+            }
+        }
+    }
+
+    /// Gives the output if the start fails.
+    pub fn launch(command: &mut Command, address: SocketAddr) -> Result<Self, String> {
+        let mut child = command
             .env("RUST_LOG", "trace")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -191,7 +202,7 @@ impl Gateway {
             start_output += &line;
             start_output.push('\n');
             if line.starts_with("listening on ") {
-                return Some(Self {
+                return Ok(Self {
                     child,
                     address,
                     lines,
@@ -202,11 +213,17 @@ impl Gateway {
         }
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(
-            start_output.starts_with("cannot listen on"),
-            "{start_output}"
-        );
-        None
+        Err(start_output)
+    }
+
+    /// The descriptor table of the process.
+    pub fn has_open(&self, socket: u64) -> bool {
+        let target = format!("socket:[{socket}]");
+        let descriptors = fs::read_dir(format!("/proc/{}/fd", self.child.id())).unwrap();
+        descriptors
+            // One can be closed in the meantime.
+            .filter_map(|descriptor| fs::read_link(descriptor.unwrap().path()).ok())
+            .any(|link| link.as_os_str() == target.as_str())
     }
 
     pub fn signal(&self, name: &str) {
