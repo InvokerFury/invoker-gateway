@@ -1,7 +1,8 @@
 //! Certificates and keys, generated for each run.
 
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use openssl::asn1::Asn1Time;
@@ -56,7 +57,12 @@ pub fn write(name: &str, content: &[u8]) -> PathBuf {
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join(name);
     fs::write(&path, content).unwrap();
+    set_mode(&path, 0o600);
     path
+}
+
+pub fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 fn issue(name: &str, issuer: Option<(&PKey<Private>, &X509)>) -> (PKey<Private>, X509) {

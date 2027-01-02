@@ -1,12 +1,15 @@
 //! An HTTP/1.1 client that sends exact bytes.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use openssl::ssl::{SslConnector, SslConnectorBuilder, SslMethod, SslStream};
 
 use crate::certificates::FILES;
-use crate::gateway::PATIENCE;
+use crate::gateway::{Gateway, PATIENCE};
+use crate::upstream::Upstream;
 
 pub trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
@@ -14,6 +17,8 @@ impl<T: Read + Write> Stream for T {}
 pub struct Client {
     stream: Box<dyn Stream>,
     received: Vec<u8>,
+    /// How the connection ended.
+    ending: String,
 }
 
 #[derive(Debug)]
@@ -42,10 +47,42 @@ impl Response {
     }
 }
 
-pub fn tcp(address: SocketAddr) -> TcpStream {
+/// Repeats a call that a signal interrupted, as happens to sockets with a timeout. OpenSSL takes
+/// the interruption for a broken connection, and every later read fails although the response is
+/// there.
+#[derive(Debug)]
+pub struct Steady<S>(pub S);
+
+impl<S: Read> Read for Steady<S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.0.read(buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<S: Write> Write for Steady<S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.0.write(bytes) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+pub fn tcp(address: SocketAddr) -> Steady<TcpStream> {
     let stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
-    stream
+    Steady(stream)
 }
 
 /// Trusts only the root certificate, not the intermediate one.
@@ -61,7 +98,7 @@ pub fn connector(protocols: &[u8]) -> SslConnectorBuilder {
     connector
 }
 
-pub fn tls(address: SocketAddr, protocols: &[u8]) -> SslStream<TcpStream> {
+pub fn tls(address: SocketAddr, protocols: &[u8]) -> SslStream<Steady<TcpStream>> {
     let connector = connector(protocols).build();
     connector.connect("api.example.com", tcp(address)).unwrap()
 }
@@ -75,22 +112,28 @@ impl Client {
         Self {
             stream: Box::new(stream),
             received: Vec::new(),
+            ending: String::new(),
         }
     }
 
     /// The gateway may have closed the connection already. Reading shows that.
     pub fn send(&mut self, bytes: &[u8]) {
-        let _ = self
-            .stream
-            .write_all(bytes)
-            .and_then(|()| self.stream.flush());
+        let _ = self.try_send(bytes);
+    }
+
+    pub fn try_send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.stream.write_all(bytes)?;
+        self.stream.flush()
     }
 
     /// Returns `false` at the end of the connection.
     fn read_more(&mut self) -> bool {
         let mut buffer = [0; 4096];
         match self.stream.read(&mut buffer) {
-            Ok(0) => false,
+            Ok(0) => {
+                "end of stream".clone_into(&mut self.ending);
+                false
+            }
             Ok(count) => {
                 self.received.extend(&buffer[..count]);
                 true
@@ -101,7 +144,10 @@ impl Client {
                     String::from_utf8_lossy(&self.received)
                 )
             }
-            Err(_) => false,
+            Err(error) => {
+                self.ending = error.to_string();
+                false
+            }
         }
     }
 
@@ -118,8 +164,9 @@ impl Client {
             }
             assert!(
                 self.read_more(),
-                "closed without a response: {:?}",
-                self.received
+                "closed without a response: {:?}, {}",
+                self.received,
+                self.ending
             );
         };
         let head = String::from_utf8(self.received.drain(..end + 4).collect()).unwrap();
@@ -188,4 +235,53 @@ pub fn last_exchange(address: SocketAddr, bytes: &[u8]) -> Response {
     let response = client.response();
     assert_eq!(client.rest(), b"", "more than one response");
     response
+}
+
+/// Its next read is interrupted if the flag is set.
+#[derive(Debug)]
+struct Interrupted(TcpStream, Arc<AtomicBool>);
+
+impl Read for Interrupted {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.1.swap(false, Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Interrupted {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// The cause of the lost answer to a large `PUT`: the client lost it, not the gateway.
+#[test]
+fn an_interrupted_read_loses_a_tls_response_unless_it_is_repeated() {
+    let upstream = Upstream::start();
+    let gateway = Gateway::tls(upstream.address);
+    let connector = connector(b"").build();
+    let flag = Arc::new(AtomicBool::new(false));
+    let socket = || Interrupted(tcp(gateway.address).0, Arc::clone(&flag));
+
+    let mut stream = connector.connect("api.example.com", socket()).unwrap();
+    stream.write_all(&get(b"/a")).unwrap();
+    flag.store(true, Ordering::Relaxed);
+    let first = stream.read(&mut [0; 4096]).unwrap_err();
+    assert_eq!(first.kind(), ErrorKind::Interrupted);
+    stream.read(&mut [0; 4096]).unwrap_err();
+    // The gateway did send something.
+    assert!(stream.get_mut().read(&mut [0; 4096]).unwrap() > 0);
+
+    let stream = connector.connect("api.example.com", Steady(socket()));
+    let mut client = Client::new(stream.unwrap());
+    client.send(&get(b"/a"));
+    flag.store(true, Ordering::Relaxed);
+    assert_eq!(client.response().status, 200);
+    assert!(!flag.load(Ordering::Relaxed));
 }

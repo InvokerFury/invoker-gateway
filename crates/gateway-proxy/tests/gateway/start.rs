@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +19,8 @@ const LIMIT: Duration = Duration::from_secs(2);
 /// Nothing listens here, and nothing is sent there.
 const UNUSED: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9);
 
+const ALSO_UNUSED: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 10);
+
 const WARNING: &str = "\
 warning: this build is not safe for untrusted traffic. Not enforced yet:
   - limits and timeouts (IGW-016)
@@ -27,6 +29,9 @@ warning: this build is not safe for untrusted traffic. Not enforced yet:
   - handling of early responses (IGW-015)
   - request logs (IGW-008)
 ";
+
+const EVERYONE_CAN_READ: &str =
+    "warning: `listeners.tls.private_key`: everyone can read the file\n";
 
 #[test]
 fn wrong_arguments_give_exit_code_2() {
@@ -69,15 +74,20 @@ fn a_bad_certificate_or_key_stops_the_start() {
     let empty = certificates::write("empty", b"");
     let garbage = certificates::write("garbage", b"-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n");
     let folder = FILES.key.parent().unwrap();
+    let pipe = folder.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
     let certificate = "`listeners.tls.certificate`: ";
     let key = "`listeners.tls.private_key`: ";
     for (chain, private_key, setting, reason) in [
         (missing, &*FILES.key, certificate, "cannot read the file"),
-        (folder, &FILES.key, certificate, "cannot read the file"),
+        (folder, &FILES.key, certificate, "not a regular file"),
+        (&pipe, &FILES.key, certificate, "not a regular file"),
         (&empty, &FILES.key, certificate, "contains no certificate"),
         (&FILES.key, &FILES.key, certificate, "certificate"),
         (&FILES.chain, missing, key, "cannot read the file"),
-        (&FILES.chain, folder, key, "cannot read the file"),
+        (&FILES.chain, folder, key, "not a regular file"),
+        (&FILES.chain, &pipe, key, "not a regular file"),
         (&FILES.chain, &empty, key, "not a valid PEM key"),
         (&FILES.chain, &garbage, key, "not a valid PEM key"),
         (&FILES.chain, &FILES.other_key, key, "does not fit"),
@@ -101,7 +111,7 @@ fn a_bad_certificate_or_key_stops_the_start() {
         assert_eq!(output.lines().count(), 1, "{output}");
         assert!(!output.contains(DIRECTORY), "{output}");
         assert!(!output.to_ascii_lowercase().contains("openssl"), "{output}");
-        for line in fs::read_to_string(private_key).unwrap_or_default().lines() {
+        for line in content(private_key).lines() {
             assert!(line.is_empty() || !output.contains(line), "{output}");
         }
         assert!(
@@ -112,11 +122,79 @@ fn a_bad_certificate_or_key_stops_the_start() {
     }
 }
 
+/// Nothing for a pipe, which would wait.
+fn content(path: &Path) -> String {
+    if path.is_file() {
+        fs::read_to_string(path).unwrap()
+    } else {
+        String::new()
+    }
+}
+
+#[test]
+fn permissions_of_the_key() {
+    let content = fs::read(&FILES.key).unwrap();
+    for (mode, warning) in [(0o600, ""), (0o640, ""), (0o644, EVERYONE_CAN_READ)] {
+        let key = certificates::write(&format!("key-{mode:o}"), &content);
+        certificates::set_mode(&key, mode);
+        let gateway = Gateway::start(&config(&tls(&FILES.chain, &key), UNUSED));
+        let expected = format!("{WARNING}{warning}listening on {}\n", gateway.address);
+        assert_eq!(gateway.start_output, expected, "{mode:o}");
+    }
+    for mode in [0o666, 0o602] {
+        let key = certificates::write(&format!("key-{mode:o}"), &content);
+        certificates::set_mode(&key, mode);
+        let output = failed_start(&config(&tls(&FILES.chain, &key), UNUSED)).output;
+        assert_eq!(
+            output,
+            "`listeners.tls.private_key`: everyone can write the file\n"
+        );
+    }
+}
+
+/// Every case is refused before the port is opened, so it does not matter whether the machine has
+/// IPv6.
+#[test]
+fn the_gateway_as_its_own_upstream_stops_the_start() {
+    let mut cases = vec![
+        ("127.0.0.1:18080".to_owned(), "127.0.0.1:18080".to_owned()),
+        ("0.0.0.0:18080".to_owned(), "127.0.0.1:18080".to_owned()),
+        ("0.0.0.0:18080".to_owned(), "127.0.0.5:18080".to_owned()),
+        ("[::]:18080".to_owned(), "[::1]:18080".to_owned()),
+        ("[::]:18080".to_owned(), "127.0.0.1:18080".to_owned()),
+    ];
+    // The address that this machine uses to reach others, if there is one.
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    if socket.connect("192.0.2.1:9").is_ok() {
+        let own = socket.local_addr().unwrap().ip();
+        if !own.is_loopback() {
+            cases.push(("0.0.0.0:18080".to_owned(), format!("{own}:18080")));
+        }
+    }
+    for (listener, upstream) in cases {
+        let upstream: SocketAddr = upstream.parse().unwrap();
+        let mut source = config(PLAINTEXT, upstream);
+        if !upstream.ip().is_loopback() {
+            source = source.replace("allow_address_classes = ['loopback']\n", "");
+        }
+        let path = write_config(&source, listener.parse().unwrap());
+        let finished = finish(&mut command(&path));
+        assert_eq!(finished.code, Some(1), "{}", finished.output);
+        let expected = "upstream `u`, used by route `small`, is the gateway itself\n";
+        let other = "upstream `u`, used by route `all`, is the gateway itself\n";
+        assert!(
+            [expected, other].contains(&finished.output.as_str()),
+            "{listener}, {upstream}: {}",
+            finished.output
+        );
+    }
+}
+
 /// OpenSSL asks on the terminal, not on stdin. `script` gives the gateway one.
 #[test]
 fn an_encrypted_key_gives_no_prompt_on_a_terminal() {
     for key in &FILES.encrypted_keys {
-        let path = write_config(&config(&tls(&FILES.chain, key), UNUSED), UNUSED);
+        let path = write_config(&config(&tls(&FILES.chain, key), UNUSED), ALSO_UNUSED);
         let line = format!("test -t 0 && '{BINARY}' --config '{}'", path.display());
         let mut script = Command::new("script");
         let finished =

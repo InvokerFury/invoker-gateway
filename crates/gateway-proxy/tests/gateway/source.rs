@@ -36,7 +36,7 @@ fn only_run_and_its_error_are_public() {
             "pub fn run(config: &Path) -> Result<(), StartError> {"
         ]
     );
-    for module in ["proxy", "tls", "unenforced"] {
+    for module in ["own_address", "panics", "proxy", "tls", "unenforced"] {
         assert!(library.contains(&format!("\nmod {module};\n")), "{module}");
     }
 }

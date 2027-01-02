@@ -10,9 +10,11 @@
 
 mod certificates;
 mod client;
+mod closing;
 mod connections;
 mod failures;
 mod gateway;
+mod headers;
 mod http2;
 mod routing;
 mod source;
