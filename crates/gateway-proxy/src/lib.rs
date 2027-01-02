@@ -2,6 +2,8 @@
 //!
 //! Implements `docs/architecture/proxy.md`. For trusted test traffic only, see [`run`].
 
+mod own_address;
+mod panics;
 mod proxy;
 mod tls;
 mod unenforced;
@@ -35,8 +37,8 @@ const ACCEPT_TASKS: usize = 1;
 #[non_exhaustive]
 pub enum StartError {
     Config(LoadError),
-    /// Settings that this build would ignore, one line for each.
-    NotEnforced(Vec<String>),
+    /// Settings that this build would ignore or that cannot work, one line for each.
+    Refused(Vec<String>),
     Tls {
         setting: &'static str,
         reason: String,
@@ -51,7 +53,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(error) => error.fmt(f),
-            Self::NotEnforced(lines) => f.write_str(&lines.join("\n")),
+            Self::Refused(lines) => f.write_str(&lines.join("\n")),
             Self::Tls { setting, reason } => write!(f, "`{setting}`: {reason}"),
             Self::Runtime(error) => write!(f, "cannot start the runtime: {error}"),
             Self::Listen(address, error) => write!(f, "cannot listen on {address}: {error}"),
@@ -66,18 +68,28 @@ impl Error for StartError {}
 ///
 /// Requests in flight are then cut. This build is not safe for untrusted traffic. It prints a
 /// warning that lists what is missing, and refuses settings that it would ignore.
+///
+/// Replaces the panic hook of the process with one that prints only the location.
 pub fn run(config: &Path) -> Result<(), StartError> {
+    panics::print_only_the_location();
     let snapshot = gateway_config::load(config).map_err(StartError::Config)?;
-    let refusals = unenforced::refusals(&snapshot);
+    let mut refusals = unenforced::refusals(&snapshot);
+    refusals.extend(own_address::refusal(&snapshot));
     if !refusals.is_empty() {
-        return Err(StartError::NotEnforced(refusals));
+        return Err(StartError::Refused(refusals));
     }
     let listener = snapshot.listener();
     let address = listener.address;
+    let mut messages = vec![unenforced::WARNING.to_owned()];
     let tls = match &listener.transport {
-        Transport::Tls(files) => Some(tls::settings(files)?),
+        Transport::Tls(files) => {
+            let (settings, warning) = tls::settings(files)?;
+            messages.extend(warning);
+            Some(settings)
+        }
         Transport::Plaintext => None,
     };
+    messages.push(format!("listening on {address}\n"));
 
     let runtime = runtime::Builder::new_multi_thread()
         .enable_all()
@@ -88,8 +100,7 @@ pub fn run(config: &Path) -> Result<(), StartError> {
         let interrupt = signal(SignalKind::interrupt()).map_err(StartError::Runtime)?;
         let socket = bind(address).map_err(|error| StartError::Listen(address, error))?;
         // Nobody may be reading.
-        let message = format!("{}\nlistening on {address}\n", unenforced::WARNING);
-        let _ = io::stderr().write_all(message.as_bytes());
+        let _ = io::stderr().write_all(messages.join("\n").as_bytes());
         serve(
             Gateway::new(snapshot),
             address,

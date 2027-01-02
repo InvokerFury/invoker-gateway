@@ -1,17 +1,19 @@
 //! What happens to one request, see "One request" in `docs/architecture/proxy.md`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use gateway_config::{Lookup, Route, Snapshot};
 use gateway_core::{CanonicalHost, CanonicalPath, split_target};
-use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::http::{RequestHeader, ResponseHeader, Version};
 use pingora::modules::http::HttpModules;
 use pingora::prelude::HttpPeer;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::H1UpgradePolicy;
 use pingora::{Error, ErrorSource, ErrorType, Result};
+use tokio::time::timeout;
 
 const BAD_REQUEST: u16 = 400;
 const NOT_FOUND: u16 = 404;
@@ -19,6 +21,19 @@ const METHOD_NOT_ALLOWED: u16 = 405;
 const INTERNAL_ERROR: u16 = 500;
 const BAD_GATEWAY: u16 = 502;
 const SWITCHING_PROTOCOLS: u16 = 101;
+
+/// How long the rest of an upload is discarded after an answer, in total (ADR-0006).
+const DISCARD_TIME: Duration = Duration::from_secs(2);
+
+/// Response headers for the connection to the upstream only, whether `Connection` names them or
+/// not. Pingora writes its own `Connection`.
+const CONNECTION_HEADERS: [&str; 5] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "upgrade",
+];
 
 pub(crate) struct Gateway {
     snapshot: Snapshot,
@@ -100,6 +115,9 @@ impl ProxyHttp for Gateway {
         {
             session.set_keepalive(None);
         }
+        // Otherwise bytes after a complete request, such as a line break, would end it with 400.
+        // `logging` turns it off again, so those bytes are never served (ADR-0006).
+        session.as_downstream_mut().set_pipelining_enabled(true);
         Ok(())
     }
 
@@ -137,7 +155,8 @@ impl ProxyHttp for Gateway {
         upstream_request: &mut RequestHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
-        upstream_request.set_raw_path(&ctx.as_ref().ok_or_else(no_route)?.target)
+        upstream_request.set_raw_path(&ctx.as_ref().ok_or_else(no_route)?.target)?;
+        join_cookies(upstream_request)
     }
 
     async fn upstream_response_filter(
@@ -152,7 +171,29 @@ impl ProxyHttp for Gateway {
             error.as_up();
             return Err(error);
         }
+        remove_connection_headers(upstream_response);
         Ok(())
+    }
+
+    /// An HTTP/1.0 client does not know chunks. The end of the connection ends the body instead.
+    async fn response_filter(
+        &self,
+        session: &mut Session,
+        response: &mut ResponseHeader,
+        _ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if session.req_header().version < Version::HTTP_11 {
+            response.remove_header("transfer-encoding");
+            if !response.headers.contains_key("content-length") {
+                session.set_keepalive(None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs after every request, before the connection can be used again.
+    async fn logging(&self, session: &mut Session, _error: Option<&Error>, _ctx: &mut Self::CTX) {
+        session.as_downstream_mut().set_pipelining_enabled(false);
     }
 
     async fn fail_to_proxy(
@@ -184,17 +225,62 @@ fn no_route() -> Box<Error> {
     Error::explain(ErrorType::InternalError, "request has no route")
 }
 
-/// Sends an answer without a body. Closes an HTTP/1.1 connection, because the rest of the request
-/// may be unread. Does nothing if a response was already started.
+/// HTTP/2 clients may send several fields, which HTTP/1.1 does not allow.
+fn join_cookies(request: &mut RequestHeader) -> Result<()> {
+    let cookies = request.headers.get_all("cookie");
+    let cookies: Vec<&[u8]> = cookies.iter().map(|cookie| cookie.as_bytes()).collect();
+    if cookies.len() > 1 {
+        let joined = cookies.join(&b"; "[..]);
+        request.insert_header("Cookie", joined)?;
+    }
+    Ok(())
+}
+
+fn remove_connection_headers(response: &mut ResponseHeader) {
+    let named: Vec<String> = response
+        .headers
+        .get_all("connection")
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .filter_map(|name| str::from_utf8(name.trim_ascii()).ok())
+        // Without these two the client could not tell where the body ends.
+        .filter(|name| {
+            !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("transfer-encoding")
+        })
+        .map(str::to_owned)
+        .collect();
+    for name in named.iter().map(String::as_str).chain(CONNECTION_HEADERS) {
+        response.remove_header(name);
+    }
+}
+
+/// Sends an answer without a body and closes an HTTP/1.1 connection, because the rest of the
+/// request must not become a request. Does nothing if a response was already started.
 async fn answer(session: &mut Session, status: u16, allow: Option<String>) -> Result<()> {
+    let started = session
+        .response_written()
+        .is_some_and(|response| !response.status.is_informational());
+    if started {
+        return Ok(());
+    }
     let mut head = ResponseHeader::build(status, Some(3))?;
     head.insert_header("Content-Length", "0")?;
     head.insert_header("Cache-Control", "no-store")?;
     if let Some(allow) = allow {
         head.insert_header("Allow", allow)?;
     }
-    session
-        .as_downstream_mut()
-        .write_error_response(head, Bytes::new())
-        .await
+    let client = session.as_downstream_mut();
+    client.write_error_response(head, Bytes::new()).await?;
+    if !client.is_http2() && !client.is_body_done() {
+        // Closing with unread data would reset the connection, and a client that is still sending
+        // could miss the answer (ADR-0006).
+        let discard = async {
+            client.shutdown().await;
+            while let Ok(Some(_)) = client.read_request_body().await {}
+        };
+        // The connection closes in either case.
+        let _ = timeout(DISCARD_TIME, discard).await;
+    }
+    Ok(())
 }
