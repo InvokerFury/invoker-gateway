@@ -14,6 +14,8 @@ Task IGW-006, spec sections 3.1 to 3.3. Date: 2026-12-29, revised after the firs
 | `lib.rs` | `pub fn run(config: &Path) -> Result<(), StartError>`, the only public function. No Pingora type is public (ADR-0001) |
 | `unenforced.rs` | The refusals and the warning. Later tasks delete from here |
 | `tls.rs` | Loads certificate and key (ADR-0002: replaceable) |
+| `own_address.rs` | Finds an upstream that is the gateway itself |
+| `panics.rs` | The panic hook |
 | `proxy.rs` | The `ProxyHttp` implementation |
 
 The only accepted command line is `invoker-gateway --config <file>`. Exit codes: 0 after SIGTERM or SIGINT, 1 if the start fails, 2 for wrong arguments. Messages go to stderr, and a failed write to stderr is ignored.
@@ -23,14 +25,20 @@ The only accepted command line is `invoker-gateway --config <file>`. Exit codes:
 Each step ends the start with exit code 1 if it fails. No port is open before step 5, and no upstream is contacted before the first request.
 
 1. **Load** the file with `gateway_config::load`.
-2. **Refuse** what this build does not enforce, see below. One line for each setting, with the task, and all of them at once. Also refuse an upstream that is the gateway itself.
+2. **Refuse** what this build does not enforce, see below. One line for each setting, with the task, and all of them at once. Also refuse an upstream that is the gateway itself. All of these are `StartError::Refused`.
 3. **TLS.** Check that both are regular files, because opening a named pipe would wait forever. Refuse a key file that everyone can write, and warn about one that everyone can read. Read both files, parse them, check that the key fits, offer `h2` and `http/1.1`. The message names the setting (`listeners.tls.private_key`) and never contains OpenSSL's text or the path of the key.
 4. **Runtime** and signal handlers.
 5. **Bind** once, with the standard library. Pass the socket to Pingora.
 6. **Print** the warning, then `listening on <address>`.
 7. **Serve** until SIGTERM or SIGINT, then exit at once. Requests in flight are cut; IGW-016 adds draining.
 
-**The gateway as its own upstream** (SEC-025). The start is refused if a routed upstream has the listener's port and the same address. For a listener on `0.0.0.0` or `[::]`, any address of this machine counts: every loopback address, and every address that is its own source address after `connect` on a UDP socket. That sends no packet (tested with IPv4). `0.0.0.0` covers IPv4 only. A loop through another proxy, or an address added later, is not found; IGW-020 covers it.
+**The gateway as its own upstream** (SEC-025). The start is refused if a routed upstream has the listener's port and the same address. For a listener on `0.0.0.0` or `[::]`, any address of this machine counts. `0.0.0.0` covers IPv4 only. An address belongs to the machine if one of these holds:
+
+- it is a loopback address
+- it is its own source address after `connect` on a UDP socket, which sends no packet
+- a UDP socket can be bound to it. This finds secondary addresses, which the second test misses (tested with two addresses in one subnet)
+
+With the Linux setting `ip_nonlocal_bind` every address can be bound (tested), and a valid file would be refused. Failover setups use that setting. So the third test is skipped when `/proc/sys/net/ipv4/ip_nonlocal_bind`, or the same file under `ipv6` for IPv6, contains anything but `0`. A missing file counts as `0`. A secondary address is then not found. Neither is an address added later, nor a loop through another proxy. IGW-020 covers all three.
 
 **Permissions** (SEC-029). A key that everyone can read only gives a warning, because Kubernetes mounts secrets that way by default. The messages name the setting, not the path.
 
@@ -60,7 +68,7 @@ The warning says that the build is not safe for untrusted traffic and lists: lim
 |---|---|---|
 | Before any hook | Pingora parses the head. It answers 400 or 405 itself in the cases below | |
 | `init_downstream_modules` | Adds nothing. The default would add a compression module | Response-complete module (IGW-015) |
-| `early_request_filter` | HTTP/1.1 with `Transfer-Encoding`: `set_keepalive(None)`. Pipelining option on (ADR-0006) | The head check becomes the first step (IGW-012), then timeouts (IGW-016) |
+| `early_request_filter` | HTTP/1.1 with `Transfer-Encoding`: `set_keepalive(None)`. HTTP/1.0: `set_ignore_info_resp(true)`. Pipelining option on (ADR-0006) | The head check becomes the first step (IGW-012), then timeouts (IGW-016) |
 | `request_filter` | Reads host and path, asks the router, and answers 400, 404 or 405. Otherwise it stores the route and the upstream target in the context | Header rules before routing (IGW-013), authentication and policy after it |
 | `upstream_peer` | Builds the peer from the stored route. Without one: 500. Sets `H1UpgradePolicy::Deny` | TLS (IGW-014), timeouts (IGW-016), upgrades (IGW-017) |
 | `upstream_request_filter` | Writes the canonical target with `set_raw_path`. Joins several `Cookie` fields with `; ` | Headers the gateway sets (IGW-013) |
@@ -102,7 +110,7 @@ h2c stays off because we never set `HttpServerOptions`.
 
 All have an empty body, `Content-Length: 0`, `Cache-Control: no-store` and a date. A 405 has `Allow` with the methods of the route. The client never learns why: an unknown host, an unknown path and a near match all give the same 404.
 
-**Every answer made by the gateway closes an HTTP/1.1 connection,** also 404 and 405. The request body may be unread, and it must not become a request. If it is unread, the gateway closes its sending side, discards for at most 2 seconds, then closes (ADR-0006). With HTTP/2 only the stream ends.
+**Every answer made by the gateway closes an HTTP/1.1 connection,** also 404 and 405. The request body may be unread, and it must not become a request. If it is unread, the gateway closes its sending side, discards the rest and drops the connection, all within 2 seconds. `request_filter` then returns an error instead of `true`, see ADR-0006. With HTTP/2 only the stream ends.
 
 There is no `Server` header and no version. **Pingora's own answers have `Server: Pingora`,** without a version, because they are sent before our code runs and the name is a constant. This reveals the library. Removing it needs a fork or an upstream change. The gateway adds no `Via`.
 
@@ -110,7 +118,7 @@ There is no `Server` header and no version. **Pingora's own answers have `Server
 
 **Headers for one connection** (SEC-028). Removed: every header named in `Connection`, except `Content-Length` and `Transfer-Encoding`, and always `Connection`, `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate` and `Upgrade`. Pingora then writes its own `Connection`. `Server`, `Alt-Svc` and `Content-Length` in a 204 pass until IGW-019.
 
-**HTTP/1.0 clients** (SEC-027) get no chunks. The end of the connection ends the body. We keep HTTP/1.0, because proxies and health checks still use it. Such a client cannot tell a complete response from one that the upstream cut, unless it has `Content-Length`. That is a limit of HTTP/1.0.
+**HTTP/1.0 clients** (SEC-027) get no chunks. The end of the connection ends the body. We keep HTTP/1.0, because proxies and health checks still use it. Such a client cannot tell a complete response from one that the upstream cut, unless it has `Content-Length`. That is a limit of HTTP/1.0. Interim responses such as 100 and 103 are not sent to it (SEC-030, tested), because RFC 9110 section 15.2 forbids them.
 
 **Flushing.** Pingora sends each part of a response without `Content-Length` at once, also over HTTP/1.0 (tested), so server-sent events work. With `Content-Length` it holds small parts back until about 1.5 KB or the end. We accept that: the length was known, so it is not a live stream.
 
@@ -118,7 +126,7 @@ There is no `Server` header and no version. **Pingora's own answers have `Server
 
 ## The client during a request
 
-- **Extra bytes** after a complete request do not disturb it, and are never served (ADR-0006).
+- **Extra bytes** after a complete request do not disturb it and never become part of it. Usually the connection closes after the response. Bytes that are read only after the response are an ordinary next request (ADR-0006). After extra bytes, the gateway does not notice that the client left (SEC-031), until the timeouts of IGW-016.
 - **A client that closes its sending side has given up.** The gateway cancels the upstream request and sends no answer (tested). A full close looks the same, and the spec wants cancellation to reach the upstream. So `nc -N` gets no answer. NGINX does the same by default (from memory).
 
 ## Upstream failure

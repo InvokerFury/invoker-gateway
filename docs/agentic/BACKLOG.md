@@ -175,7 +175,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `Limits::default()` and `Timeouts::default()` equal the values of a file without those tables. `routes()` returns a route once per host. `has_configured_headers()` is true for a name in any one list and false otherwise
   - `pingora` is pinned to `=0.9.1`. `gateway-core` and `gateway-config` have no new dependency. `cargo audit` finds no vulnerability
   - **Review round 1.** A client uploads 24 MiB to an unknown path, and to an upstream that closes after the request head. Over plaintext and TLS, it sends everything without an error and gets the complete 404 or 502. A client that never stops sending is closed within 3 seconds after the answer (ADR-0006)
-  - While the upstream works, a stray CRLF, a complete second request or 200 KB of other data arrives. The client gets the response of the first request, the upstream receives exactly one request, and the connection closes afterwards (ADR-0006)
+  - While the upstream works on a request that has been forwarded completely, a stray CRLF, a complete second request or 200 KB of other data arrives. The client gets the response of the first request, the upstream receives exactly one request, and the connection closes afterwards (ADR-0006)
   - A client that closes its sending side during a request gets no answer, and the upstream connection closes within 2 seconds
   - An HTTP/1.0 client never gets `Transfer-Encoding`. Without `Content-Length`, the response has `Connection: close` and ends when the connection closes (SEC-027)
   - Several `Cookie` fields reach the upstream as one, joined with `; ` in order, from HTTP/1.1 and HTTP/2 clients (SEC-026)
@@ -183,8 +183,11 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - The gateway does not start when a routed upstream is its own listener: same address and port, or a listener on `0.0.0.0` or `[::]` with `127.0.0.1`, `127.0.0.5` or another address of the machine. The same address with another port starts. The IPv6 case may be reported as not run if the machine has no IPv6 (SEC-025)
   - A named pipe or directory as certificate or key gives exit code 1 within 2 seconds. A key with mode 0666 is refused. With 0644 it starts with a warning, with 0600 and 0640 without one. No message contains the path of the key (SEC-029)
   - A panic prints only file and line, never its message
-  - The tests for SEC-025 to SEC-028 pass without `#[ignore]`
+  - The tests for SEC-025 to SEC-028 and SEC-030 pass without `#[ignore]`
   - The lost answer to a large `PUT` that qa saw once is explained, or the paths that can cause it are closed and tested
+  - **Review round 2.** After a 400, 404 or 405 to a request with a body, the gateway's side of the connection is gone within 3 seconds, checked by its open file descriptors. Over plaintext and TLS, with a client that stays silent and keeps its socket open after sending no body, a part of it, or all of it after the answer (ADR-0006)
+  - An HTTP/1.0 client gets no interim response (100, 103), also with `Expect: 100-continue`. An HTTP/1.1 client still gets them (SEC-030)
+  - With a listener on `0.0.0.0`, an upstream on a secondary address of the machine with the same port is refused. With `ip_nonlocal_bind = 1`, an upstream on an address the machine does not have starts. This needs a network namespace; without the right to create one, the test reports "not run" (SEC-025)
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -222,6 +225,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - After a request with a malformed header, an `Authorization` value and a query, none of these values appears in the logs at any level, including Pingora's own messages and requests answered with 400 (SEC-007)
   - The logger drops every record that is not the gateway's own. It logs the reason for a 502 and the `NoRoute` kind. It uses a bounded queue and does no blocking write on the request path
   - The entry for logs in the start warning of IGW-006 is removed
+  - A request that was answered and then discarded is logged with the status that was sent, not as a lost client
 - **Security impact:** Data leakage
 - **Performance impact:** Logging must not block requests
 - **Test requirements:** Integration tests that search the log output
@@ -309,7 +313,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: each of these gives 400, closes the connection and never reaches the upstream, over TCP and TLS, as first and as second request, and when the head arrives in two writes: `Content-Length` with `Transfer-Encoding`, either of them more than once, `Content-Length: 3, 3` and `+3`, `gzip, chunked`, bare LF in the request line, a header line or the final empty line, bare CR in a header, in the path and in the query, `%0D` in the query without `%0A` after it. `/a?x=%0D%0Ay` is accepted
   - ADR-0005: after an HTTP/1.1 request with `Transfer-Encoding` the connection closes after the response, and a second request sent on it never reaches the upstream
   - ADR-0005: HTTP/2 with more than one `content-length` never reaches the upstream; identical ones give 400
-  - A pipelined request is never served, whether it arrives in the same write or later (ADR-0006), no gateway code turns keep-alive back on, and the framing check runs before routing and policy
+  - Extra bytes after a request never become part of it. If they are read while it runs, they are not served. After a request with `Transfer-Encoding`, nothing more is served. A request that is read after an earlier response passes the head check like the first one (ADR-0006). No gateway code turns keep-alive back on, and the head check runs before routing and policy
   - ADR-0005: every response to an HTTP/1.1 request with `Transfer-Encoding` has `Connection: close`, including the gateway's own errors
   - The head check runs in front of the `Transfer-Encoding` close that IGW-006 already has
   - Its entry in the start warning is removed
@@ -380,6 +384,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - ADR-0005: a client that goes silent after an early response is closed within the client read timeout
   - Its entry in the start warning is removed
   - After an early answer from the upstream, the gateway discards for at most 2 seconds as in ADR-0006. A client that uploads 24 MiB gets the whole answer without a send error. No discarded byte reaches the upstream
+  - The whole close after an early answer takes at most 2 seconds, over TLS too, also with a silent client
 - **Security impact:** Request smuggling
 - **Performance impact:** Adds a module to every response
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -411,6 +416,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - `client_keepalive_s` closes an idle HTTP/2 connection. Half of a second request head is closed within the limit for the head
   - A timeout while connecting, or before the response header, gives 504
   - SIGQUIT behaves like SIGTERM. SIGHUP does not end the process
+  - A client sends a complete request and a line break, then closes, while the upstream stays silent. The upstream connection closes within `upstream_read_ms`. With an upstream that sends one byte every 100 ms, it closes within `request_total_ms`. Until then the client connection counts towards the limit. The test for SEC-031 is adapted to these limits and passes without `#[ignore]`
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
