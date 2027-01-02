@@ -115,9 +115,15 @@ impl ProxyHttp for Gateway {
         {
             session.set_keepalive(None);
         }
+        // HTTP/1.0 has no interim responses such as 100 and 103.
+        let ignore_interim = session.req_header().version < Version::HTTP_11;
+        let client = session.as_downstream_mut();
+        client.set_ignore_info_resp(ignore_interim);
         // Otherwise bytes after a complete request, such as a line break, would end it with 400.
-        // `logging` turns it off again, so those bytes are never served (ADR-0006).
-        session.as_downstream_mut().set_pipelining_enabled(true);
+        // `logging` turns it off again. So bytes that are read while this request runs are not
+        // served, and the connection closes. Bytes that are read only after the response are an
+        // ordinary next request (ADR-0006).
+        client.set_pipelining_enabled(true);
         Ok(())
     }
 
@@ -132,8 +138,12 @@ impl ProxyHttp for Gateway {
             Err(Denial::NoRoute) => (NOT_FOUND, None),
             Err(Denial::Method(route)) => (METHOD_NOT_ALLOWED, Some(route.methods.join(", "))),
         };
-        answer(session, status, allow).await?;
-        Ok(true)
+        match answer(session, status, allow).await? {
+            Connection::Finished => Ok(true),
+            // After `true`, Pingora would shut the connection down again. With TLS that waits for
+            // the client without a limit. After an error it drops the connection (ADR-0006).
+            Connection::Discarded => Err(Error::new_down(ErrorType::ConnectionClosed)),
+        }
     }
 
     async fn upstream_peer(
@@ -205,7 +215,7 @@ impl ProxyHttp for Gateway {
         use ErrorType::{ConnectionClosed, ReadError, WriteError};
         let status = match (error.esource(), error.etype()) {
             (ErrorSource::Upstream, _) => BAD_GATEWAY,
-            // The connection is dead.
+            // The connection is dead, or `request_filter` has answered already.
             (ErrorSource::Downstream, ReadError | WriteError | ConnectionClosed) => 0,
             (ErrorSource::Downstream, _) => BAD_REQUEST,
             (ErrorSource::Internal | ErrorSource::Unset, _) => INTERNAL_ERROR,
@@ -255,14 +265,22 @@ fn remove_connection_headers(response: &mut ResponseHeader) {
     }
 }
 
+/// What [`answer`] leaves of the connection.
+enum Connection {
+    /// Pingora can end it.
+    Finished,
+    /// The gateway has closed its sending side and can only drop it.
+    Discarded,
+}
+
 /// Sends an answer without a body and closes an HTTP/1.1 connection, because the rest of the
 /// request must not become a request. Does nothing if a response was already started.
-async fn answer(session: &mut Session, status: u16, allow: Option<String>) -> Result<()> {
+async fn answer(session: &mut Session, status: u16, allow: Option<String>) -> Result<Connection> {
     let started = session
         .response_written()
         .is_some_and(|response| !response.status.is_informational());
     if started {
-        return Ok(());
+        return Ok(Connection::Finished);
     }
     let mut head = ResponseHeader::build(status, Some(3))?;
     head.insert_header("Content-Length", "0")?;
@@ -272,15 +290,16 @@ async fn answer(session: &mut Session, status: u16, allow: Option<String>) -> Re
     }
     let client = session.as_downstream_mut();
     client.write_error_response(head, Bytes::new()).await?;
-    if !client.is_http2() && !client.is_body_done() {
-        // Closing with unread data would reset the connection, and a client that is still sending
-        // could miss the answer (ADR-0006).
-        let discard = async {
-            client.shutdown().await;
-            while let Ok(Some(_)) = client.read_request_body().await {}
-        };
-        // The connection closes in either case.
-        let _ = timeout(DISCARD_TIME, discard).await;
+    if client.is_http2() || client.is_body_done() {
+        return Ok(Connection::Finished);
     }
-    Ok(())
+    // Closing with unread data would reset the connection, and a client that is still sending
+    // could miss the answer (ADR-0006).
+    let discard = async {
+        client.shutdown().await;
+        while let Ok(Some(_)) = client.read_request_body().await {}
+    };
+    // The connection closes in either case.
+    let _ = timeout(DISCARD_TIME, discard).await;
+    Ok(Connection::Discarded)
 }
