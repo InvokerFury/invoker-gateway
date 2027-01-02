@@ -10,6 +10,37 @@ pub const PATIENCE: Duration = Duration::from_secs(15);
 pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
+/// A socket that repeats interrupted calls. Linux interrupts calls on a socket with a timeout even
+/// without a signal handler, for example when the process is stopped and continued. rust-openssl
+/// treats that as fatal, and the session is dead afterwards.
+#[derive(Debug)]
+struct Patient(TcpStream);
+
+impl Read for Patient {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        repeat(|| self.0.read(buf))
+    }
+}
+
+impl Write for Patient {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        repeat(|| self.0.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn repeat(mut call: impl FnMut() -> std::io::Result<usize>) -> std::io::Result<usize> {
+    loop {
+        match call() {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     /// The body ended as its framing says.
@@ -77,7 +108,7 @@ impl Wire {
 
     pub fn from_tcp(tcp: TcpStream) -> Self {
         prepare(&tcp);
-        let stream = Box::new(tcp.try_clone().unwrap());
+        let stream = Box::new(Patient(tcp.try_clone().unwrap()));
         Self {
             stream,
             tcp,
@@ -98,7 +129,7 @@ impl Wire {
         }
         let tls = connector
             .build()
-            .connect("api.test", tcp.try_clone().unwrap())
+            .connect("api.test", Patient(tcp.try_clone().unwrap()))
             .unwrap();
         let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
         Self {
@@ -137,7 +168,6 @@ impl Wire {
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 Fill::Quiet
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => Fill::Data,
             Err(e) => {
                 self.ending = e.to_string();
                 Fill::Closed

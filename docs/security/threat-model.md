@@ -39,15 +39,16 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005), the conf
 |---|---|---|
 | Upstream gets another host or path than the router used | One canonical path; `Host` equals `:authority` | Verified for HTTP/1.1 and HTTP/2. Spelling of `Host` in IGW-013 |
 | HTTP/2 field turns into a new HTTP/1.1 line or request | Line breaks and other separators are refused | Verified |
-| Hidden second request | No pipelining; close after `Transfer-Encoding` and after every answer of the gateway | Verified. Early answers of the upstream in IGW-015 |
+| Hidden second request | Extra bytes are dropped (ADR-0006); close after `Transfer-Encoding` and after every answer of the gateway | Verified, also for discarded bodies. Early answers of the upstream in IGW-015 |
 | Client gets the response of another client | Only cleanly finished upstream connections are used again, no retries | Verified under load with correct upstreams. An upstream that sends surplus bytes late can still cause it |
 | Secret in output or in an answer | No logger, answers without a body, errors without key or path | Verified, also with broken input. Logger in IGW-008 |
 | Weak TLS | Mozilla profile "intermediate", key checked at start | Verified |
-| Key file open to other users | None | SEC-029 |
-| Too many connections, slow or idle clients | None | SEC-024, IGW-016 |
-| Gateway is its own upstream | None | SEC-025 |
-| Other meaning of a message after a change of HTTP version | Partly | SEC-026, SEC-027 |
-| Internal response headers reach the client | None | SEC-028 |
+| Key file open to other users | Refused if others can write, warning if they can read | Verified |
+| Too many connections, slow or idle clients | None | IGW-016 |
+| Client leaves, its request keeps running | Cancelled when the client closes | Fails after one extra byte: SEC-031, IGW-016 |
+| Gateway is its own upstream | Start refused for its own addresses | Misses a second address in the same subnet: SEC-025. Loops in IGW-020 |
+| Other meaning of a message after a change of HTTP version | Cookies joined, no chunks for HTTP/1.0 | Verified, except interim responses: SEC-030 |
+| Internal response headers reach the client | Headers for one connection are removed | Verified. `Server` and `Alt-Svc` in IGW-019 |
 
 ## Configuration file
 
@@ -58,7 +59,7 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005), the conf
 | Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified. The list of metadata addresses cannot be complete |
 | DNS answer changes after the check | No host names in the format | Verified; a check at connect time comes with DNS |
 | Author of an upstream also writes its exception | None, accepted while the operator owns the file | Must change before Phase 7 |
-| Upstream is the gateway itself | None, the design lists it as not checked | SEC-025, availability only |
+| Upstream is the gateway itself | Checked at start | Partly, see SEC-025. Availability only |
 | Request host and configured host are read differently | One parser for both, exact match, no default host | Verified for the parser, the `Host` sent upstream is tested in IGW-013 |
 | Request falls through to a weaker route | Near match gives 404, a wrong method gives 405 | Verified |
 | Secret in an error or in `Debug` | Values are not printed, secrets are references | Verified. Names, hosts and paths are printed after a character check |

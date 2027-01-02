@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
@@ -287,7 +287,36 @@ fn ok(_: &str, _: &[u8]) -> Vec<u8> {
 
 // A minimal HTTP/2 client that checks nothing it sends.
 
-struct Http2(SslStream<TcpStream>);
+struct Http2(SslStream<Repeating>);
+
+/// Repeats calls that a signal interrupts, because rust-openssl treats them as fatal.
+#[derive(Debug)]
+struct Repeating(TcpStream);
+
+fn repeat<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match call() {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
+impl Read for Repeating {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        repeat(|| self.0.read(buffer))
+    }
+}
+
+impl Write for Repeating {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        repeat(|| self.0.write(data))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        repeat(|| self.0.flush())
+    }
+}
 
 impl Http2 {
     fn connect(gateway: &Gateway) -> Self {
@@ -298,7 +327,7 @@ impl Http2 {
         connector.set_verify_hostname(false);
         let stream = TcpStream::connect(gateway.address).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        let mut stream = connector.connect("a.test", stream).unwrap();
+        let mut stream = connector.connect("a.test", Repeating(stream)).unwrap();
         stream
             .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
             .unwrap();
@@ -601,6 +630,76 @@ fn clients_never_get_the_response_of_another_client() {
     });
 }
 
+/// ADR-0006: bytes that arrive while a request runs are never served, also after earlier requests
+/// on the same connection.
+#[test]
+fn surplus_bytes_of_a_client_are_dropped() {
+    let slow = |_: &str, _: &[u8]| {
+        thread::sleep(Duration::from_millis(150));
+        OK.to_vec()
+    };
+    let upstream = Upstream::start(slow);
+    let gateway = Gateway::plaintext(&upstream);
+    let first = format!("POST /x HTTP/1.1\r\n{HOST}Content-Length: 2\r\n\r\nab");
+    for earlier in 0..3 {
+        for surplus in ["\r\n", "\0", HIDDEN] {
+            let mut stream = TcpStream::connect(gateway.address).unwrap();
+            for _ in 0..earlier {
+                stream.write_all(first.as_bytes()).unwrap();
+                let mut response = Vec::new();
+                while !response.ends_with(b"\r\n\r\nok") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    response.push(byte[0]);
+                }
+            }
+            stream.write_all(first.as_bytes()).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            stream.write_all(surplus.as_bytes()).unwrap();
+            let rest = read_all(&mut stream, Duration::from_millis(500));
+            assert_eq!(
+                rest.matches("HTTP/1.1 200").count(),
+                1,
+                "{surplus:?}: {rest}"
+            );
+            assert_eq!(rest.matches("HTTP/1.1 ").count(), 1, "{surplus:?}: {rest}");
+            let requests = upstream.take();
+            assert_eq!(requests.len(), earlier + 1, "{surplus:?}");
+            assert!(
+                requests
+                    .iter()
+                    .all(|(head, _)| head.starts_with("POST /x "))
+            );
+        }
+    }
+}
+
+/// An upstream that names framing headers in `Connection` cannot change where its body ends.
+#[test]
+fn connection_cannot_unframe_a_response() {
+    let length = |_: &str, _: &[u8]| {
+        b"HTTP/1.1 200 OK\r\nCONNECTION: x-a, Content-Length\r\nX-A: 1\r\n\
+          Content-Length: 2\r\n\r\nok"
+            .to_vec()
+    };
+    let chunked = |_: &str, _: &[u8]| {
+        b"HTTP/1.1 200 OK\r\nConnection: transfer-encoding\r\nTransfer-Encoding: chunked\r\n\r\n\
+          2\r\nok\r\n0\r\n\r\n"
+            .to_vec()
+    };
+    let answers: [(Answer, &str, &str); 2] = [
+        (length, "content-length", "\r\n\r\nok"),
+        (chunked, "transfer-encoding", "ok\r\n0\r\n\r\n"),
+    ];
+    for (answer, framing, end) in answers {
+        let gateway = Gateway::plaintext(&Upstream::start(answer));
+        let response = gateway.send(&[format!("GET /x HTTP/1.1\r\n{HOST}\r\n").as_bytes()]);
+        assert_eq!(header(&response, framing).len(), 1, "{response}");
+        assert!(response.ends_with(end), "{response}");
+        assert!(header(&response, "x-a").is_empty(), "{response}");
+    }
+}
+
 /// Bytes that the upstream sends after its response do not become the next response.
 #[test]
 fn surplus_bytes_of_an_upstream_are_dropped() {
@@ -667,10 +766,9 @@ fn hostile_bytes_cause_no_output_and_no_crash() {
     assert_eq!(gateway.output(), Vec::<String>::new());
 }
 
-// Open findings.
+// Findings of IGW-006. An ignored test belongs to an open one.
 
 #[test]
-#[ignore = "SEC-025"]
 fn sec_025_one_request_cannot_loop_through_the_gateway() {
     let address = free_address();
     let Some(gateway) = Gateway::try_start(address, address, "plaintext = true") else {
@@ -684,7 +782,6 @@ fn sec_025_one_request_cannot_loop_through_the_gateway() {
 }
 
 #[test]
-#[ignore = "SEC-026"]
 fn sec_026_cookie_fields_are_joined_for_http1() {
     let upstream = Upstream::start(ok);
     let gateway = Gateway::tls(&upstream);
@@ -695,7 +792,6 @@ fn sec_026_cookie_fields_are_joined_for_http1() {
 }
 
 #[test]
-#[ignore = "SEC-027"]
 fn sec_027_an_http10_client_gets_no_chunks() {
     let chunked = |_: &str, _: &[u8]| {
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n".to_vec()
@@ -711,7 +807,6 @@ fn sec_027_an_http10_client_gets_no_chunks() {
 }
 
 #[test]
-#[ignore = "SEC-028"]
 fn sec_028_response_headers_for_one_connection_are_removed() {
     let internal = |_: &str, _: &[u8]| {
         b"HTTP/1.1 200 OK\r\nConnection: X-Internal\r\nX-Internal: 1\r\nKeep-Alive: timeout=9\r\n\
@@ -727,4 +822,39 @@ fn sec_028_response_headers_for_one_connection_are_removed() {
         .filter(|name| !header(&response, name).is_empty())
         .collect();
     assert_eq!(kept, BTreeSet::new());
+}
+
+#[test]
+#[ignore = "SEC-030"]
+fn sec_030_an_http10_client_gets_no_interim_response() {
+    let interim = |_: &str, _: &[u8]| [b"HTTP/1.1 100 Continue\r\n\r\n", OK].concat();
+    let upstream = Upstream::start(interim);
+    let gateway = Gateway::plaintext(&upstream);
+    let request = format!("GET /x HTTP/1.0\r\n{HOST}Expect: 100-continue\r\n\r\n");
+    let response = gateway.send(&[request.as_bytes()]);
+    assert_eq!(status(&response), "200", "{response}");
+}
+
+/// The upstream never answers. The gateway must notice that the client is gone.
+#[test]
+#[ignore = "SEC-031"]
+fn sec_031_extra_bytes_do_not_hide_a_client_that_left() {
+    for extra in ["", "\r\n"] {
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let gateway = Gateway::start(upstream.local_addr().unwrap(), "plaintext = true");
+        let mut client = TcpStream::connect(gateway.address).unwrap();
+        write!(client, "GET /x HTTP/1.1\r\n{HOST}\r\n").unwrap();
+        let (mut stream, _) = upstream.accept().unwrap();
+        // The head has arrived, so the gateway now waits for the client and the upstream.
+        stream.read_exact(&mut [0; 20]).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        client.write_all(extra.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(client);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let end = stream.read_to_end(&mut Vec::new());
+        assert!(end.is_ok(), "{extra:?}: still connected to the upstream");
+    }
 }

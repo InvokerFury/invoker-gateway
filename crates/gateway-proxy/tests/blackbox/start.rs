@@ -410,3 +410,214 @@ fn tls_offers_both_protocols_with_the_whole_chain() {
     assert_eq!(handshake(SslVersion::TLS1_2).unwrap(), chain);
     assert_eq!(handshake(SslVersion::TLS1_3).unwrap(), chain);
 }
+
+/// Listener and upstream with the same port.
+fn to_itself(listener: &str, upstream: &str, port: u16, upstream_port: u16) -> String {
+    let any: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let text = config(any, any, ALL);
+    let mut parts = text.splitn(3, "127.0.0.1:1");
+    let (first, middle, last) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    let text = format!("{first}{listener}:{port}{middle}{upstream}:{upstream_port}{last}");
+    if upstream.starts_with("127.") || upstream == "[::1]" {
+        return text;
+    }
+    text.replace("allow_address_classes = [\"loopback\"]\n", "")
+}
+
+/// An address of this machine that is not loopback, if it has one.
+fn machine_address() -> Option<String> {
+    let output = Command::new("hostname").arg("-I").output().ok()?;
+    let all = String::from_utf8(output.stdout).ok()?;
+    all.split_whitespace()
+        .find(|a| a.contains('.'))
+        .map(str::to_owned)
+}
+
+#[test]
+fn an_upstream_that_is_the_gateway_itself_stops_the_start() {
+    let port = free_address().port();
+    let other = free_address().port();
+    let machine = machine_address();
+    let mut own = vec![
+        ("127.0.0.1", "127.0.0.1"),
+        ("0.0.0.0", "127.0.0.1"),
+        ("0.0.0.0", "127.0.0.5"),
+        ("0.0.0.0", "127.255.255.254"),
+    ];
+    let mut others = vec![("127.0.0.1", "127.0.0.5"), ("0.0.0.0", "192.0.2.1")];
+    match &machine {
+        Some(machine) => {
+            own.extend([("0.0.0.0", machine.as_str()), (machine, machine)]);
+            others.push(("127.0.0.1", machine));
+        }
+        None => eprintln!("NOT RUN: no address besides loopback"),
+    }
+    if TcpListener::bind("[::]:0").is_ok() {
+        own.extend([("[::]", "[::1]"), ("[::]", "127.0.0.1"), ("[::1]", "[::1]")]);
+        own.extend(machine.iter().map(|m| ("[::]", m.as_str())));
+        others.push(("0.0.0.0", "[::1]"));
+    } else {
+        eprintln!("NOT RUN: no IPv6");
+    }
+    for (listener, upstream) in own {
+        let exit = run(&to_itself(listener, upstream, port, port));
+        assert_eq!(exit.code, Some(1), "{listener} {upstream}: {}", exit.output);
+        assert!(
+            exit.output.contains("itself"),
+            "{listener} {upstream}: {}",
+            exit.output
+        );
+        assert!(!exit.output.contains("listening on"), "{}", exit.output);
+        others.push((listener, upstream));
+    }
+    // Those work with another port, and the rest with the same one too.
+    for (listener, upstream) in others {
+        let itself = run_briefly(&to_itself(listener, upstream, port, other));
+        assert!(
+            itself.contains("listening on"),
+            "{listener} {upstream}: {itself}"
+        );
+    }
+    for (listener, upstream) in [("127.0.0.1", "127.0.0.5"), ("0.0.0.0", "192.0.2.1")] {
+        let output = run_briefly(&to_itself(listener, upstream, port, port));
+        assert!(
+            output.contains("listening on"),
+            "{listener} {upstream}: {output}"
+        );
+    }
+    // Without a route nothing goes there.
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let spare = crate::support::gateway::upstream_table("spare", address);
+    let text = config(address, free_address(), ALL) + &spare;
+    assert!(run_briefly(&text).contains("listening on"));
+}
+
+/// Starts the gateway, waits until it listens or ends, and returns its output.
+fn run_briefly(text: &str) -> String {
+    let mut command = Command::new(BINARY);
+    command.arg("--config").arg(write_config(text));
+    let mut process = Process::spawn(command);
+    for _ in 0..5000 {
+        if process.child.try_wait().unwrap().is_some() {
+            // Also waits for the rest of the output.
+            return process.wait(Duration::from_secs(5)).output;
+        }
+        if process.output().contains("listening on") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    process.output()
+}
+
+#[test]
+fn pipes_and_directories_as_tls_files_end_the_start() {
+    let taken = Refusals::new();
+    let good = shared();
+    let dir = directory().join("secretdir");
+    std::fs::create_dir(&dir).unwrap();
+    let pipe = dir.join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&pipe, &link).unwrap();
+    for path in [&pipe, &link, &dir, &"/dev/zero".into()] {
+        for (text, setting) in [
+            (
+                tls_text(&taken, path, &good.key),
+                "listeners.tls.certificate",
+            ),
+            (
+                tls_text(&taken, &good.chain, path),
+                "listeners.tls.private_key",
+            ),
+        ] {
+            let exit = run(&text);
+            assert_eq!(exit.code, Some(1), "{path:?}: {}", exit.output);
+            assert!(
+                exit.took < Duration::from_secs(2),
+                "{path:?}: {:?}",
+                exit.took
+            );
+            assert!(exit.output.contains(setting), "{}", exit.output);
+            assert!(!exit.output.contains("secretdir"), "{}", exit.output);
+        }
+    }
+}
+
+#[test]
+fn permissions_of_the_key_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let upstream = Upstream::ok();
+    let good = shared();
+    let dir = directory().join("secretdir");
+    std::fs::create_dir(&dir).unwrap();
+    let key = dir.join("key.pem");
+    std::fs::write(&key, &good.key_pem).unwrap();
+    let link = dir.join("link.pem");
+    symlink(&key, &link).unwrap();
+    for (mode, starts, warns) in [
+        (0o600, true, false),
+        (0o400, true, false),
+        (0o640, true, false),
+        (0o660, true, false),
+        (0o644, true, true),
+        (0o444, true, true),
+        (0o666, false, false),
+        (0o602, false, false),
+        (0o777, false, false),
+    ] {
+        std::fs::set_permissions(&key, PermissionsExt::from_mode(mode)).unwrap();
+        for path in [&key, &link] {
+            let tls = format!(
+                "tls = {{ certificate = \"{}\", private_key = {{ file = \"{}\" }} }}\n",
+                good.chain.display(),
+                path.display()
+            );
+            let text = config(free_address(), upstream.addr, ALL);
+            let output = run_briefly(&text.replacen("plaintext = true\n", &tls, 1));
+            assert_eq!(
+                output.contains("listening on"),
+                starts,
+                "{mode:o}: {output}"
+            );
+            let named = output.contains("listeners.tls.private_key");
+            assert_eq!(named, warns || !starts, "{mode:o}: {output}");
+            assert!(!output.contains("secretdir"), "{mode:o}: {output}");
+        }
+    }
+}
+
+/// Runs the library in a process of its own, because the hook is for the whole process.
+#[test]
+fn a_panic_prints_only_its_place() {
+    const CHILD: &str = "BLACKBOX_PANIC";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(gateway_proxy::run(Path::new("/missing/gateway.toml")).is_err());
+        let thread = std::thread::spawn(|| panic!("hunter2 {}", 1));
+        assert!(thread.join().is_err());
+        std::process::exit(7);
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "--nocapture",
+            "start::a_panic_prints_only_its_place",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(!all.contains("hunter2"), "{all}");
+    assert!(all.contains("blackbox/start.rs:"), "{all}");
+}

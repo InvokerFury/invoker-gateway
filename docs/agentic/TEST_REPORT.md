@@ -2,6 +2,62 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2027-01-02: IGW-006, second round
+
+- **Commit:** `90b3c6314bd9c5d7387ed306b5f6f24fd722f02a` plus the changes in `crates/gateway-proxy/tests/blackbox/`, not yet committed
+- **Result:** PASS, on condition that security removes the four `#[ignore]` attributes (SEC-025 to SEC-028) in `tests/security/tests/proxy.rs`. No product defect against a criterion. The open failure of the first round is explained, see below.
+- **Environment:** as in the first round. The machine has no IPv6.
+
+Commands:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked                               # once, at the end
+cargo test --locked --manifest-path tests/security/Cargo.toml --test proxy
+cargo test --locked --manifest-path tests/security/Cargo.toml --test proxy -- --ignored
+cargo audit
+python3 .claude/hooks/check_tasks.py
+```
+
+Counts: 264 passed, 0 failed, 4 ignored (three converter tests of IGW-011, not run, and a helper that another test starts). `blackbox` has 74 of them, 12 new. `tests/security`, file `proxy.rs`: 7 passed, and the 4 ignored ones pass too. fmt, clippy and the task check exit 0. `cargo audit`: 0 vulnerabilities, the 3 known unmaintained warnings.
+
+| Criterion from "Review round 1" on | Result |
+|---|---|
+| 24 MiB upload gets the whole 404 or 502 without a send error | PASS, plaintext and TLS, also 400, 405 and a refused connection, 3 runs each. Also with curl over HTTP/1.1 and HTTP/2, 15 runs each |
+| A client that never stops is closed within 3 seconds | PASS, fast and slow senders. It has at least 1.5 seconds to finish |
+| Extra bytes during a request | PASS, 6 kinds, in the same write or later, after `GET` and `POST`. One upstream request each, then the connection closes |
+| A client that closes its sending side | PASS, no answer, and the upstream connection closes within 2 seconds |
+| HTTP/1.0 never gets `Transfer-Encoding` | PASS, also for `HEAD`, 204 and `Connection: keep-alive` |
+| Cookies are joined | PASS, HTTP/1.1 and HTTP/2. Other repeated headers stay apart |
+| Response headers for one connection | PASS, 8 forms, HTTP/1.1 and HTTP/2 |
+| The gateway as its own upstream | PASS for IPv4, also with the address of the machine. IPv6 **not run**, which the criterion allows |
+| Named pipe, directory, key permissions | PASS, 9 modes, also through a symbolic link. No path in any message |
+| A panic prints only file and line | PASS |
+| Tests for SEC-025 to SEC-028 | PASS with `--ignored`. The attributes are still in this commit |
+| The lost answer | PASS, explained below |
+
+The criteria of the first round were run again and pass, including the one that was not verified.
+
+**The lost answer came from the test client.** Linux interrupts a read on a socket with a timeout even without a signal handler. rust-openssl does not repeat such a read, it ends the TLS session. The client then read again on the dead session and took the error for a closed connection. Evidence, for the same test:
+
+| Client | Interrupted from outside | Failed runs |
+|---|---|---|
+| Of the first round | no | 0 of 3 |
+| Of the first round | yes (`SIGSTOP`, `SIGCONT`) | 9 of 12, 6 of them with "closed without a response" like the original failure |
+| Repeats interrupted calls below OpenSSL | yes, 327 times | 0 of 12 |
+| The same, gateway also stopped and continued | yes, 878 times | 0 of 12 |
+
+It also happens without help: 2 interruptions in 12 normal runs of the suite, three at a time. The original failure kept no error text, so this is not proof for that one run, but the cause, the message and the rate fit.
+
+Changes in the tests: the client repeats interrupted calls, and a port stays locked against other runs of the suite. 12 full runs, three at a time, passed after that.
+
+Tests can fail: 18 deliberate faults in the new rules, one at a time in a scratch copy. All were caught.
+
+ADR-0006 still has the status "Proposed".
+
+VERDICT: PASS
+
 ## 2026-12-29: IGW-006
 
 - **Commit:** `0b3767c36e0dc5dd8b57397f9f64d647dbcde7aa` plus the new folder `crates/gateway-proxy/tests/blackbox/`, not yet committed
@@ -57,6 +113,8 @@ Also tested, without a criterion: requests sent byte by byte, 200 requests on on
 Tests can fail: 24 deliberate faults, one at a time in a scratch copy. 23 were caught. Removing `check_private_key` changes nothing that can be seen, because setting the key already fails if it does not fit.
 
 ### Open failure
+
+Explained in the second round above: it came from the test client.
 
 `large_uploads_and_downloads_arrive_unchanged` failed 3 times in about 205 runs. The one message kept: after a complete `PUT` of 24 MiB with `Content-Length`, the connection closed without any answer. Expected: 200, or at least 502. It is not known whether it was plaintext or TLS. The other two came during the deliberate faults, in faults that do not touch this, and their message was not kept.
 

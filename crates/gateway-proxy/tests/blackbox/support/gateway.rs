@@ -22,15 +22,22 @@ pub fn directory() -> PathBuf {
     path
 }
 
-/// A port outside the range from which the system takes ports for outgoing connections, so no
-/// other test takes it before the gateway does.
+/// A port outside the range from which the system takes ports for outgoing connections. A lock
+/// file keeps other runs of these tests away from it until this process ends, also between the
+/// check here and the bind of the gateway.
 pub fn free_address() -> SocketAddr {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    let locks = std::env::temp_dir().join("invoker-blackbox-ports");
+    std::fs::create_dir_all(&locks).unwrap();
     let first = std::process::id() as usize * 97;
     loop {
         let port = 10_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 22_000;
         let address = SocketAddr::from(([127, 0, 0, 1], u16::try_from(port).unwrap()));
-        if TcpListener::bind(address).is_ok() {
+        let lock = std::fs::File::create(locks.join(port.to_string())).unwrap();
+        // The wildcard address also finds listeners on other addresses.
+        if lock.try_lock().is_ok() && TcpListener::bind(("0.0.0.0", address.port())).is_ok() {
+            HELD.lock().unwrap().push(lock);
             return address;
         }
     }

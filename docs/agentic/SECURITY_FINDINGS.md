@@ -27,12 +27,59 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-021 | medium | The split of IGW-006 leaves settings that load but are not enforced, and loses one criterion | IGW-006, IGW-014, IGW-008 | closed at 6cc1f26, design only, rest moved to SEC-023 |
 | SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | closed at afa16e9 |
 | SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | closed at 6eb6bfb, design only |
-| SEC-024 | medium | No task limits the number of connections, so idle clients can block all others once the build is exposed | IGW-016 | open |
-| SEC-025 | low | An upstream that is the gateway itself turns one request into an endless loop | IGW-006 | open |
-| SEC-026 | low | Several HTTP/2 `cookie` fields reach the HTTP/1.1 upstream as several headers | IGW-013 | open |
-| SEC-027 | low | HTTP/1.0 clients get chunked responses | IGW-009 | open |
-| SEC-028 | low | Response headers meant for one connection reach the client, and no task owns response headers | IGW-013 | open |
-| SEC-029 | low | A key file that everyone can read is accepted without a word, and no task covers it | IGW-006 | open |
+| SEC-024 | medium | No task limits the number of connections, so idle clients can block all others once the build is exposed | IGW-016 | closed at 90b3c63, design only |
+| SEC-025 | low | An upstream that is the gateway itself turns one request into an endless loop | IGW-006 | open, partly fixed at 90b3c63 |
+| SEC-026 | low | Several HTTP/2 `cookie` fields reach the HTTP/1.1 upstream as several headers | IGW-013 | closed at 90b3c63 |
+| SEC-027 | low | HTTP/1.0 clients get chunked responses | IGW-009 | closed at 90b3c63, rest moved to SEC-030 |
+| SEC-028 | low | Response headers meant for one connection reach the client, and no task owns response headers | IGW-013 | closed at 90b3c63, rest moved to IGW-019 |
+| SEC-029 | low | A key file that everyone can read is accepted without a word, and no task covers it | IGW-006 | closed at 90b3c63 |
+| SEC-030 | low | HTTP/1.0 clients still get interim responses such as `100 Continue` | IGW-006 | open |
+| SEC-031 | low | After one extra byte the gateway no longer notices that the client is gone | IGW-006, for IGW-016 | open |
+
+## IGW-006 round 2, commit 90b3c63, 2027-01-02
+
+No critical, high or medium finding is open. **PASS** for trusted test traffic only. Open and low: SEC-025, SEC-030 and SEC-031.
+
+- **SEC-024:** closed as a design finding. IGW-016 now limits connections, checks the file limit at start and covers idle clients, half of a second head and HTTP/2 streams.
+- **SEC-026:** closed, over HTTP/1.1 and HTTP/2.
+- **SEC-027:** closed for the final response. A body without a length ends with the connection. The rest is SEC-030.
+- **SEC-028:** closed. Naming `Content-Length` or `Transfer-Encoding` in `Connection` does not change the framing. `Server`, `Alt-Svc` and `Content-Length` in a 204 belong to IGW-019.
+- **SEC-029:** closed. Mode 0602 and 0666 are refused, 0644 gives a warning, a named pipe is refused.
+
+What held under attack:
+
+- **Discarded bodies:** endless uploads, with a length and chunked, ended after 2 seconds with up to 4.3 GiB read and 22 MB of memory. Requests hidden in or after the body were never answered or forwarded, over plaintext and TLS. 500 such clients at once used 510 file descriptors and 40 MB, and all were released.
+- **Extra bytes:** a line break, NUL, a second request and 200 KB, sent together with the request or later, always gave one 200 and one request at the upstream. This also holds after earlier requests on the connection.
+- **Extra bytes at the moment the response ends:** in 3000 attempts the second request was either dropped or served as a normal next request, always complete and with its own response.
+- **Output:** none, with `RUST_LOG=trace`. By reading the code, the panic hook prints only file and line.
+
+**Opinion on ADR-0006, for the owner:** accept it, after two additions to its consequences. First, SEC-031. Second, "never served" is too strong: a byte that arrives just as the response ends can start a normal next request. That is harmless, because the request passes every check. Rule 1 is limited in time, needs no memory and forwards nothing.
+
+### SEC-025: still open (low)
+
+- **Where:** `is_local` in `crates/gateway-proxy/src/own_address.rs`.
+- **What works:** the listener's own address, loopback and the address that the system picks as source are refused.
+- **Exploit:** with a listener on `0.0.0.0`, a second address of the same interface and subnet passes, because the system picks the first one as source. The same goes for other addresses of a network assigned to `lo`. In a private network namespace with `10.5.0.5` and `10.5.0.6`, the upstream `10.5.0.6` started, and one `GET` used all 500 file descriptors.
+- **Fix:** also refuse when a UDP socket can be bound to the address. With `ip_nonlocal_bind` switched on, every address can be bound, so that case needs care. Otherwise list the gap in `proxy.md`; IGW-020 stops the loop itself.
+- **Test:** `sec_025_one_request_cannot_loop_through_the_gateway` covers the listener's own address. The second address needs a network namespace, so no test covers it.
+
+### SEC-030: interim responses for HTTP/1.0 (low)
+
+- **Where:** `early_request_filter` or `response_filter` in `crates/gateway-proxy/src/proxy.rs`.
+- **Problem:** RFC 9110 section 15.2 forbids 1xx responses to an HTTP/1.0 client. A `100` or `103` from the upstream reaches it, for `GET` and `HEAD`. An old client or proxy can take it for the final response, and then the real one for the next.
+- **Fix:** ignore interim responses for HTTP/1.0, for example with `set_ignore_info_resp`.
+- **Test:** `sec_030_an_http10_client_gets_no_interim_response`, ignored.
+
+### SEC-031: client that left is not noticed (low)
+
+- **Where:** rule 2 of ADR-0006; `early_request_filter` in `crates/gateway-proxy/src/proxy.rs`.
+- **Exploit:** send a request to a slow upstream, then a line break, then close. Without the line break the gateway cancels the upstream request, as `proxy.md` says. With it, 50 clients that had left still held 50 client and 50 upstream connections after 5 seconds. Nothing ends them before the upstream answers.
+- **Fix:** name it in ADR-0006 and `proxy.md`. In IGW-016, count these connections until the request ends, and test that `upstream_read` and `request_total_ms` end them. It is low only while IGW-016 is done before untrusted traffic.
+- **Test:** `sec_031_extra_bytes_do_not_hide_a_client_that_left`, ignored.
+
+**Note:** a named pipe as the configuration file still makes the start wait without a message. The operator chooses that file, so this is not a finding.
+
+Not tested: IPv6, and a panic in the running gateway, because no input caused one.
 
 ## IGW-006, commit 0b3767c, 2026-12-29
 

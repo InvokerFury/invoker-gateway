@@ -10,7 +10,9 @@
 )]
 
 mod bodies;
+mod closing;
 mod connections;
+mod headers;
 mod http2;
 mod load;
 mod process;
