@@ -219,3 +219,143 @@ fn a_client_that_closes_its_sending_side_gets_no_answer() {
         }
     }
 }
+
+/// A client that says nothing more and keeps its socket open must not hold the connection.
+#[test]
+fn a_silent_client_does_not_hold_the_connection() {
+    let upstream = Upstream::http(|_, wire| {
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        false
+    });
+    for tls in [false, true] {
+        let working = gateway(upstream.addr, tls);
+        let refused = gateway(free_address(), tls);
+        for (gateway, method, path, status) in [
+            (&working, "POST", "//", 400),
+            (&working, "POST", "/none", 404),
+            (&working, "PROPFIND", "/one", 405),
+            (&refused, "POST", "/one", 502),
+        ] {
+            let before = gateway.open_files();
+            let mut silent = Vec::new();
+            for framing in ["Content-Length: 6", "Transfer-Encoding: chunked"] {
+                let body = if framing.starts_with('C') {
+                    "abcdef"
+                } else {
+                    "6\r\nabcdef\r\n0\r\n\r\n"
+                };
+                // Nothing, a part, all of it after the answer, and all of it before.
+                for (first, later) in [("", ""), (&body[..4], ""), ("", body), (body, "")] {
+                    let mut client = connect(gateway.addr, tls);
+                    client.send(format!(
+                        "{method} {path} HTTP/1.1\r\nHost: api.test\r\n{framing}\r\n\r\n{first}"
+                    ));
+                    client.response(method).assert_own_answer(status);
+                    client.send(later);
+                    silent.push(client);
+                }
+            }
+            assert_gone(gateway, before, &format!("{status}, TLS {tls}"));
+            drop(silent);
+        }
+        // Answers after which nothing has to be discarded.
+        let before = working.open_files();
+        let silent: Vec<Wire> = [
+            get("/none"),
+            "GET /one HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n".to_owned(),
+            "GET /one HTTP/1.0\r\nHost: api.test\r\n\r\n".to_owned(),
+            "POST /one HTTP/1.1\r\nHost: api.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+                .to_owned(),
+        ]
+        .iter()
+        .map(|request| {
+            let mut client = connect(working.addr, tls);
+            client.ask(request);
+            client
+        })
+        .collect();
+        assert_gone(&working, before, &format!("no discard, TLS {tls}"));
+        drop(silent);
+    }
+}
+
+#[track_caller]
+fn assert_gone(gateway: &Gateway, before: usize, what: &str) {
+    let start = Instant::now();
+    while gateway.open_files() > before {
+        let now = gateway.open_files();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{what}: {before} before, {now} now"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Over TLS a client can tell a complete end from a cut one by the closing message.
+#[test]
+fn tls_connections_end_cleanly_after_complete_answers() {
+    let upstream = Upstream::http(|request, wire| {
+        let length = if request.target() == "/one/large" {
+            LARGE
+        } else {
+            2
+        };
+        wire.send(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"
+        ));
+        wire.try_send(vec![b'x'; length]).is_ok()
+    });
+    let gateway = gateway(upstream.addr, true);
+    let chunked = "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n";
+    for (request, status, length) in [
+        (get("/none"), 404, 0),
+        (post("/none", "body"), 404, 0),
+        (post("/none", &"x".repeat(100_000)), 404, 0),
+        (
+            "POST /none HTTP/1.1\r\nHost: api.test\r\nContent-Length: 9\r\n\r\nx".to_owned(),
+            404,
+            0,
+        ),
+        (
+            format!("POST /none HTTP/1.1\r\nHost: api.test\r\n{chunked}"),
+            404,
+            0,
+        ),
+        (
+            format!("POST /one HTTP/1.1\r\nHost: api.test\r\n{chunked}"),
+            200,
+            2,
+        ),
+        (
+            "GET /one HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n".to_owned(),
+            200,
+            2,
+        ),
+        (
+            "GET /one/large HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n".to_owned(),
+            200,
+            LARGE,
+        ),
+        (
+            "GET /one/large HTTP/1.0\r\nHost: api.test\r\n\r\n".to_owned(),
+            200,
+            LARGE,
+        ),
+    ] {
+        for _ in 0..5 {
+            let mut client = connect(gateway.addr, true);
+            let what = request[..request.len().min(70)].to_owned();
+            let answer = client.ask(&request);
+            assert_eq!(
+                (answer.status, answer.body.len()),
+                (status, length),
+                "{what}"
+            );
+            assert_eq!(answer.end, End::Complete, "{what}");
+            client.assert_closes();
+            // Without the closing message OpenSSL reports an error here.
+            assert_eq!(client.ending, "end of stream", "{what}");
+        }
+    }
+}

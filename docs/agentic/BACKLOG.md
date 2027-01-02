@@ -191,9 +191,9 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Security impact:** First network-facing code
 - **Performance impact:** Baseline for later comparison
 - **Test requirements:** Integration tests with real sockets and a recording upstream
-- **Status:** IN_PROGRESS
-- **Evidence:** none
-- **Verified by:** pending
+- **Status:** REVIEW
+- **Evidence:** Branch `feat/igw-006-proxy`, code at 0968b4c. `docs/agentic/TEST_REPORT.md` (every criterion PASS, IPv6 not run), `docs/agentic/SECURITY_FINDINGS.md` (PASS for trusted test traffic; SEC-025 rest in IGW-020, SEC-031 in IGW-016), code review after each round. ADR-0006 waits for the owner
+- **Verified by:** qa and security
 
 ### IGW-007: Decide how to reject ambiguous framing
 
@@ -417,6 +417,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
   - A timeout while connecting, or before the response header, gives 504
   - SIGQUIT behaves like SIGTERM. SIGHUP does not end the process
   - A client sends a complete request and a line break, then closes, while the upstream stays silent. The upstream connection closes within `upstream_read_ms`. With an upstream that sends one byte every 100 ms, it closes within `request_total_ms`. Until then the client connection counts towards the limit. The test for SEC-031 is adapted to these limits and passes without `#[ignore]`
+  - A client that stops reading cannot delay the gateway's own answers or the close without a limit: after large unread responses on the connection, a request that gets 404 ends within a documented time, over plaintext and TLS
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets and a recording upstream
@@ -488,6 +489,7 @@ One entry per task, all fields required, checked by `.claude/hooks/check_tasks.p
 - **Acceptance criteria:**
   - A request that passes the same gateway twice through another proxy is refused with a documented status
   - Two different gateways in a row still work
+  - With `ip_nonlocal_bind = 1` and a wildcard listener, an upstream on a secondary address of the machine does not loop (SEC-025)
 - **Security impact:** Denial of service
 - **Performance impact:** On the request path
 - **Test requirements:** Integration tests with real sockets

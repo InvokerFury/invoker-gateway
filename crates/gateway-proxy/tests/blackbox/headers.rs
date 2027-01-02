@@ -1,7 +1,7 @@
 //! Cookies, headers for one connection, and HTTP/1.0 framing.
 use crate::support::gateway::{ALL, get};
 use crate::support::wire::text;
-use crate::support::{End, Gateway, Upstream, h2};
+use crate::support::{End, Gateway, Upstream, Wire, h2};
 
 #[test]
 fn several_cookies_reach_the_upstream_as_one() {
@@ -161,6 +161,52 @@ fn http10_clients_get_no_chunks() {
             if answer.all("content-length").is_empty() {
                 assert_eq!(answer.all("connection"), ["close"], "{what}");
                 client.assert_closes();
+            }
+        }
+    }
+}
+
+/// HTTP/1.0 knows no interim responses, so such a client would take a 100 for the answer.
+#[test]
+fn only_http11_clients_get_interim_responses() {
+    let upstream = Upstream::http(|_, wire| {
+        wire.try_send(
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+             HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        )
+        .is_ok()
+    });
+    let plain = Gateway::all(upstream.addr);
+    let secure = Gateway::tls(upstream.addr);
+    for tls in [false, true] {
+        let connect = || {
+            if tls {
+                Wire::tls(secure.addr, b"")
+            } else {
+                plain.connect()
+            }
+        };
+        for expect in ["", "Expect: 100-continue\r\n"] {
+            for connection in ["", "Connection: keep-alive\r\n"] {
+                let request = |version: &str| {
+                    format!(
+                        "POST / HTTP/{version}\r\nHost: api.test\r\n{expect}{connection}\
+                         Content-Length: 2\r\n\r\nhi"
+                    )
+                };
+                let mut old = connect();
+                let answer = old.ask(request("1.0"));
+                assert_eq!(
+                    (answer.status, &answer.body[..]),
+                    (200, &b"ok"[..]),
+                    "{expect:?}"
+                );
+                // The rule is for the request, not for the rest of the connection.
+                let stays = answer.header("connection") == Some("keep-alive");
+                let mut new = if stays { old } else { connect() };
+                new.send(request("1.1"));
+                let statuses = [(); 3].map(|()| new.response("POST").status);
+                assert_eq!(statuses, [100, 103, 200], "{expect:?}");
             }
         }
     }

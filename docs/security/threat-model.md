@@ -46,8 +46,8 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005), the conf
 | Key file open to other users | Refused if others can write, warning if they can read | Verified |
 | Too many connections, slow or idle clients | None | IGW-016 |
 | Client leaves, its request keeps running | Cancelled when the client closes | Fails after one extra byte: SEC-031, IGW-016 |
-| Gateway is its own upstream | Start refused for its own addresses | Misses a second address in the same subnet: SEC-025. Loops in IGW-020 |
-| Other meaning of a message after a change of HTTP version | Cookies joined, no chunks for HTTP/1.0 | Verified, except interim responses: SEC-030 |
+| Gateway is its own upstream | Start refused for its own addresses | Verified. Misses a secondary address if `ip_nonlocal_bind` is on: SEC-025, IGW-020 |
+| Other meaning of a message after a change of HTTP version | Cookies joined, no chunks for HTTP/1.0 | Verified, also for interim responses |
 | Internal response headers reach the client | Headers for one connection are removed | Verified. `Server` and `Alt-Svc` in IGW-019 |
 
 ## Configuration file
@@ -59,7 +59,7 @@ Covers path handling (IGW-004, IGW-011), the framing design (ADR-0005), the conf
 | Upstream address reaches loopback, link-local or metadata | IP literals only, classes that need an exception | Verified. The list of metadata addresses cannot be complete |
 | DNS answer changes after the check | No host names in the format | Verified; a check at connect time comes with DNS |
 | Author of an upstream also writes its exception | None, accepted while the operator owns the file | Must change before Phase 7 |
-| Upstream is the gateway itself | Checked at start | Partly, see SEC-025. Availability only |
+| Upstream is the gateway itself | Checked at start | Verified, one gap in SEC-025. Availability only |
 | Request host and configured host are read differently | One parser for both, exact match, no default host | Verified for the parser, the `Host` sent upstream is tested in IGW-013 |
 | Request falls through to a weaker route | Near match gives 404, a wrong method gives 405 | Verified |
 | Secret in an error or in `Debug` | Values are not printed, secrets are references | Verified. Names, hosts and paths are printed after a character check |

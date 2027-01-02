@@ -28,13 +28,31 @@ Severity: critical, high, medium, low. Critical and high block a release until f
 | SEC-022 | low | The metadata server of GKE needs only the class `link-local` | IGW-005 | closed at afa16e9 |
 | SEC-023 | low | IGW-016 lifts the start refusal for all limits and timeouts without a test for each | IGW-006, IGW-016, IGW-017 | closed at 6eb6bfb, design only |
 | SEC-024 | medium | No task limits the number of connections, so idle clients can block all others once the build is exposed | IGW-016 | closed at 90b3c63, design only |
-| SEC-025 | low | An upstream that is the gateway itself turns one request into an endless loop | IGW-006 | open, partly fixed at 90b3c63 |
+| SEC-025 | low | An upstream that is the gateway itself turns one request into an endless loop | IGW-006 | open, fixed in code at 0968b4c, one criterion missing in IGW-020 |
 | SEC-026 | low | Several HTTP/2 `cookie` fields reach the HTTP/1.1 upstream as several headers | IGW-013 | closed at 90b3c63 |
 | SEC-027 | low | HTTP/1.0 clients get chunked responses | IGW-009 | closed at 90b3c63, rest moved to SEC-030 |
 | SEC-028 | low | Response headers meant for one connection reach the client, and no task owns response headers | IGW-013 | closed at 90b3c63, rest moved to IGW-019 |
 | SEC-029 | low | A key file that everyone can read is accepted without a word, and no task covers it | IGW-006 | closed at 90b3c63 |
-| SEC-030 | low | HTTP/1.0 clients still get interim responses such as `100 Continue` | IGW-006 | open |
-| SEC-031 | low | After one extra byte the gateway no longer notices that the client is gone | IGW-006, for IGW-016 | open |
+| SEC-030 | low | HTTP/1.0 clients still get interim responses such as `100 Continue` | IGW-006 | closed at 0968b4c |
+| SEC-031 | low | After one extra byte the gateway no longer notices that the client is gone | IGW-016 | open, criterion in IGW-016 |
+
+## IGW-006 round 3, commit 0968b4c, 2027-01-02
+
+No critical, high or medium finding is open, and there is no new one. **PASS** for trusted test traffic only. Open and low: SEC-025 and SEC-031.
+
+- **SEC-025:** the code is fixed. In a network namespace, a secondary address in the same subnet and one with its own `/32` are refused. Other addresses start. With `ip_nonlocal_bind` on, the secondary address still starts and would loop. `proxy.md` documents this and says that IGW-020 covers it, but the criteria of IGW-020 name only a loop through another proxy. **Needed:** a criterion there for a direct loop, with a secondary address and `ip_nonlocal_bind = 1`.
+- **SEC-030:** closed. HTTP/1.0 clients get only the final response, for `GET` and `HEAD`. HTTP/1.1 clients still get 100 and 103. The test runs without `#[ignore]`.
+- **SEC-031:** the behaviour is unchanged, as decided. ADR-0006 names it, and IGW-016 has a testable criterion. It stays open until that criterion is met.
+
+**Close path:** 24 kinds of request over plaintext and TLS, with a client that stays silent and keeps its socket open. They cover 400, 404, 405 and 502 from the gateway, 400 from Pingora, and normal responses that close. Every connection was gone from the gateway after at most 2 seconds, except early responses of the upstream, which belong to IGW-015. 300 silent clients at once were all released. Each request got exactly one answer, also with a body or a hidden request sent during the discard, and nothing of it reached the upstream. The error that `request_filter` returns caused no second answer and no output, with `RUST_LOG=trace`.
+
+**Broadcast and multicast upstreams:** not a finding. The configuration already rejects multicast and `240.0.0.0/4`. Only the broadcast address of a local subnet is refused as "the gateway itself". The refusal is right, because TCP cannot connect to such an address (tested), and only the message is inexact.
+
+**Criteria of IGW-012, IGW-015 and IGW-016:** they match the revised ADR-0006. One detail for IGW-016: the 2 seconds of rule 1 start after the answer is written. A client that does not read an earlier large response can delay that write without a limit. The test for "a client that stops reading the response" should include an answer of the gateway itself.
+
+**Opinion on ADR-0006, for the owner:** accept it. Both additions I asked for are in it, and its promises now match what I measured.
+
+Not tested: IPv6.
 
 ## IGW-006 round 2, commit 90b3c63, 2027-01-02
 

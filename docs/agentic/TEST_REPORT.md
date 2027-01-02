@@ -2,6 +2,39 @@
 
 Newest first. Each entry: task ID, commit SHA, environment, commands, counts, result per acceptance criterion, defects.
 
+## 2027-01-02: IGW-006, third round
+
+- **Commit:** `0968b4c791c2557600616668b70f7296e19d1ece` plus the changes in `crates/gateway-proxy/tests/blackbox/`, not yet committed
+- **Result:** PASS, on condition that security removes the `#[ignore]` attribute for SEC-030 in `tests/security/tests/proxy.rs`. No product defects.
+- **Environment:** as in the first round, no IPv6. Network namespaces can be created, so those tests ran.
+
+Commands:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked                               # once, at the end
+cargo test --locked --manifest-path tests/security/Cargo.toml --test proxy
+cargo test --locked --manifest-path tests/security/Cargo.toml --test proxy -- --ignored
+python3 .claude/hooks/check_tasks.py
+```
+
+Counts: 271 passed, 0 failed, 4 ignored (three converter tests of IGW-011, not run, and a helper that another test starts). `blackbox` has 78 of them, 4 new, and passed 3 more times with three runs at once. `tests/security`, file `proxy.rs`: 13 passed; of the 2 ignored ones SEC-030 passes and SEC-031 fails, as expected until IGW-016. fmt, clippy and the task check exit 0. `cargo audit` was not run again, because no dependency changed since the second round.
+
+| New or changed criterion | Result |
+|---|---|
+| After a 400, 404 or 405 to a request with a body, the descriptor is gone within 3 seconds with a silent client | PASS, plaintext and TLS, `Content-Length` and chunked, with no body, a part, all of it after the answer and all of it before. Also after a 502, and after answers that need no discard |
+| No interim responses for HTTP/1.0 | PASS for 100 and 103, with and without `Expect`, plaintext and TLS. HTTP/1.1 gets both, also as the next request on the same connection |
+| Secondary address refused, `ip_nonlocal_bind = 1` starts | PASS in a network namespace. With the setting on, the primary address and `127.0.0.5` are still refused |
+| Extra bytes during a request that was forwarded completely | PASS |
+| Tests for SEC-025 to SEC-028 and SEC-030 | PASS. SEC-030 still has the attribute in this commit |
+
+Also checked: complete answers over TLS end with the closing message, for own answers, 24 MiB downloads, chunked requests and HTTP/1.0. Keep-alive works: 200 requests on one connection, plaintext and TLS. The criteria of the earlier rounds pass again.
+
+Tests can fail: 7 deliberate faults in the new rules, one at a time in a scratch copy. All were caught.
+
+VERDICT: PASS
+
 ## 2027-01-02: IGW-006, second round
 
 - **Commit:** `90b3c6314bd9c5d7387ed306b5f6f24fd722f02a` plus the changes in `crates/gateway-proxy/tests/blackbox/`, not yet committed

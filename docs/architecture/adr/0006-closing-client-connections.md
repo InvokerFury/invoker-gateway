@@ -27,6 +27,7 @@ Status: Proposed. Date: 2026-12-29, revised 2027-01-02 after the second review. 
 **Consequences.**
 
 - A slow uploader holds its connection up to 2 seconds longer. The connection limit of IGW-016 must count it.
+- The 2 seconds start when the answer has been written. A client that does not read earlier responses can delay that write without a limit until IGW-016.
 - An upload that needs more than 2 seconds after the answer can still end in a reset. So can a client that sends more extra bytes than Pingora has read.
 - **After extra bytes the gateway no longer notices that the client left** (SEC-031). It then does not cancel the upstream request. Pingora offers no way to keep watching the connection (read). Until IGW-016 such a request lasts as long as the upstream takes. From then on the upstream read timeout and the total time end it, and the connection limit counts it.
 - If the body itself is malformed, the discard ends at that point, and the close can be a reset. We accept that: Pingora gives no access to the raw connection, and such a client is broken.

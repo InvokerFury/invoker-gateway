@@ -825,7 +825,6 @@ fn sec_028_response_headers_for_one_connection_are_removed() {
 }
 
 #[test]
-#[ignore = "SEC-030"]
 fn sec_030_an_http10_client_gets_no_interim_response() {
     let interim = |_: &str, _: &[u8]| [b"HTTP/1.1 100 Continue\r\n\r\n", OK].concat();
     let upstream = Upstream::start(interim);

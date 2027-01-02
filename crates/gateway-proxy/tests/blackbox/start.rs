@@ -500,6 +500,10 @@ fn an_upstream_that_is_the_gateway_itself_stops_the_start() {
 fn run_briefly(text: &str) -> String {
     let mut command = Command::new(BINARY);
     command.arg("--config").arg(write_config(text));
+    output_of(command)
+}
+
+fn output_of(command: Command) -> String {
     let mut process = Process::spawn(command);
     for _ in 0..5000 {
         if process.child.try_wait().unwrap().is_some() {
@@ -620,4 +624,68 @@ fn a_panic_prints_only_its_place() {
     let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     assert!(!all.contains("hunter2"), "{all}");
     assert!(all.contains("blackbox/start.rs:"), "{all}");
+}
+
+/// Gives a new network namespace the addresses 10.9.0.1 and, as a secondary one, 10.9.0.2, sets
+/// `ip_nonlocal_bind` to the first argument and runs the rest. There may be no `ip` command.
+const TWO_ADDRESSES: &str = "
+import fcntl, os, socket, struct, sys
+SIOCSIFFLAGS, SIOCSIFADDR, SIOCSIFNETMASK = 0x8914, 0x8916, 0x891c
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def put(request, name, value):
+    data = struct.pack('16sHH4s8x', name, socket.AF_INET, 0, socket.inet_aton(value))
+    fcntl.ioctl(s, request, data)
+fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack('16sH14x', b'lo', 1))
+for name, value in ((b'lo:1', '10.9.0.1'), (b'lo:2', '10.9.0.2')):
+    put(SIOCSIFADDR, name, value)
+    put(SIOCSIFNETMASK, name, '255.255.255.0')
+open('/proc/sys/net/ipv4/ip_nonlocal_bind', 'w').write(sys.argv[1])
+os.execvp(sys.argv[2], sys.argv[2:])
+";
+
+#[test]
+fn secondary_addresses_and_ip_nonlocal_bind() {
+    use std::io::Write as _;
+    let inside = |nonlocal: &str, program: &[&str]| {
+        let mut command = Command::new("unshare");
+        command.args([
+            "--net",
+            "--map-root-user",
+            "python3",
+            "-c",
+            TWO_ADDRESSES,
+            nonlocal,
+        ]);
+        command.args(program);
+        command
+    };
+    let probe = inside("0", &["true"]).output();
+    if !probe.as_ref().is_ok_and(|output| output.status.success()) {
+        // Unlike `eprintln`, this is visible for a test that passes.
+        let _ = writeln!(
+            std::io::stderr(),
+            "NOT RUN: no network namespace: {probe:?}"
+        );
+        return;
+    }
+    for (nonlocal, listener, upstream, port, starts) in [
+        ("0", "0.0.0.0", "10.9.0.1", 8080, false),
+        ("0", "0.0.0.0", "10.9.0.2", 8080, false),
+        ("0", "0.0.0.0", "10.9.0.2", 8081, true),
+        ("0", "0.0.0.0", "10.10.0.1", 8080, true),
+        ("0", "10.9.0.1", "10.9.0.2", 8080, true),
+        ("1", "0.0.0.0", "10.9.0.1", 8080, false),
+        ("1", "0.0.0.0", "127.0.0.5", 8080, false),
+        ("1", "0.0.0.0", "10.10.0.1", 8080, true),
+        ("1", "0.0.0.0", "192.0.2.77", 8080, true),
+    ] {
+        let file = write_config(&to_itself(listener, upstream, 8080, port));
+        let output = output_of(inside(
+            nonlocal,
+            &[BINARY, "--config", file.to_str().unwrap()],
+        ));
+        let what = format!("nonlocal {nonlocal}, {listener}, {upstream}:{port}: {output}");
+        assert_eq!(output.contains("listening on"), starts, "{what}");
+        assert_eq!(output.contains("itself"), !starts, "{what}");
+    }
 }
